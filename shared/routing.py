@@ -151,14 +151,21 @@ class RouteDecision:
 
 def resolve_route(cwd: str | Path, *, principal: str | None = None) -> RouteDecision:
     """Resolve cross-platform git-remote and meta-repo routing for a working directory."""
-    p = Path(str(cwd)).expanduser()
-    try:
-        resolved = p.resolve()
-    except OSError:
-        resolved = p
-    norm_path = str(resolved).replace("\\", "/")
+    raw = str(cwd).strip()
+    is_win_drive = bool(re.match(r"^[A-Za-z]:[\\/]", raw))
+    if is_win_drive and os.name != "nt":
+        norm_path = raw.replace("\\", "/").rstrip("/")
+        folder_name = norm_path.rsplit("/", 1)[-1] or "workspace"
+        resolved = Path(norm_path)
+    else:
+        p = Path(raw).expanduser()
+        try:
+            resolved = p.resolve()
+        except OSError:
+            resolved = p
+        norm_path = str(resolved).replace("\\", "/")
+        folder_name = resolved.name or "workspace"
     low_path = norm_path.lower()
-    folder_name = resolved.name or "workspace"
     eff_principal = principal or os.environ.get("GLUOMEM_PRINCIPAL") or "mikhail"
 
     _, always_local = _load_user_overrides()
