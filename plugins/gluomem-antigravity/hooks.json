@@ -1,0 +1,18 @@
+{
+  "gluomem": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 /Users/pavluhin/Documents/Projects/Work/egzakta/gluomem-plugins/shared/gluomem_hook.py session-start --host antigravity",
+        "timeout": 1
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 /Users/pavluhin/Documents/Projects/Work/egzakta/gluomem-plugins/shared/gluomem_hook.py stop-capture --host antigravity",
+        "timeout": 1
+      }
+    ]
+  }
+}
