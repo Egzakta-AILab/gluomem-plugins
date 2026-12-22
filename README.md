@@ -4,6 +4,10 @@
 official GluoMem coding reader over stdio. No prompt capture or company access is
 available through this integration.
 
+[Ask one private KVARK question](coding-hosts.md#ask-one-question-from-a-private-terminal)
+in a separate, temporary Pi or OpenCode session on macOS. The owner reviews
+the excerpt before a model receives it. The standard plugin stays local.
+
 ## Pause all plugin memory
 
 Create an empty file named `disabled` inside `~/.gluomem` (or the absolute

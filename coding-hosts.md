@@ -124,3 +124,193 @@ Otherwise a remote change may go unnoticed until the next fresh read. A new
 connection, an observed pause, or an intervening evidence or handoff call resets
 the limit. An agent can still issue repeated refresh calls or keep asking after
 a skip. This option cannot bound model turns or provider costs.
+
+## Private KVARK recall for native host integrations
+
+[ManagedReader](shared/kvark_managed.py) is a separate opt-in reader for a trusted
+host dispatcher. The dispatcher may register `kvark_private_memory_recall` with the
+provided empty argument schema after it has resolved the actual model destination
+and established that the tool is executing in the primary session. The standard
+Pi and OpenCode stdio profiles do not expose this tool. Arguments, prompts,
+environment labels and model self-reports cannot establish the dispatcher context.
+
+Keep the policy and dedicated KVARK memory device token in an owner-only directory
+outside the checkout. Use absolute canonical paths. Set directory access to `0700`
+and both files to `0600`. For example, a policy file named `kvark.json` can contain
+the following settings.
+
+```json
+{
+  "enabled": true,
+  "checkout": "/private/work/Juniper",
+  "branch": "main",
+  "origin": "https://kvark.example",
+  "harness": "pi",
+  "agent": "primary",
+  "model_destination": "approved-provider/approved-model",
+  "question": "Which approved decisions apply to the Juniper reporting task?"
+}
+```
+
+The owner approves both the exact question that may leave the host and the
+destination that can receive private recall. Identify the destination using
+the actual serving endpoint and model selected by the trusted dispatcher. A
+dynamic provider alias is insufficient if it can resolve to a different endpoint
+or model without a change to the reported destination.
+
+Construct `ManagedReader(policy_path, device_token_path, current_context)` for a
+single live session. The callback supplies a fresh `HostContext` each time,
+including the actual session identity, checkout, harness, agent, resolved model
+destination and whether execution is delegated. Return `None` if any of those
+values cannot be verified. A host must keep recall bound to the same dispatch
+through result delivery and must discard private results if it cannot keep that
+binding. Use an isolated host session whose history and tools are approved for
+private memory.
+
+The handler takes no arguments. It sends only the exact owner-pinned question to
+the private KVARK device recall endpoint and returns its status and approved
+content. To pause reads, replace the policy filename extension with
+`.disabled` and create that sibling marker, or revoke the device in KVARK. Changes to the paired policy or token require a fresh reader.
+Authorization changes during a request suppress the reply. A pause cannot recall
+a question already sent or erase tool output previously delivered to the host.
+
+### Ask one question from a private terminal
+
+For Pi 1.10.0 or OpenCode 1.19.6 on macOS, you can run one reviewed question
+in a fresh, disposable session. This path leaves the normal coding profile
+alone. It disables tools and extensions and gives the native client the
+approved question and a single-use local connection. The client gets the
+final answer, which can contain facts from the excerpt. It never needs the
+KVARK device token or the model API key.
+
+First decide whether the deployment permits this model to receive the
+selected content. KVARK grants private device access. That grant alone
+does not authorize a third-party provider. Use only a trusted machine,
+host installation, Git checkout, terminal and model endpoint. The runner
+uses isolated profiles without OS-level process or network isolation.
+
+From anywhere inside the intended checkout, you can prepare a policy for one
+exact question. Use an existing owner-only directory outside the checkout and a
+fresh filename. If you need to create the directory, use
+`mkdir -m 700 "$HOME/.gluomem/managed"` once its parent exists. Use the absolute
+canonical path if your home or policy directory is reached through a symlink.
+
+```sh
+python3 -B /path/to/hosts/shared/managed_setup.py create \
+  --policy "$HOME/.gluomem/managed/window.json" \
+  --harness pi \
+  --origin 'https://kvark.example' \
+  --destination 'https://models.example/v1#approved-model'
+```
+
+Choose `opencode` for OpenCode. To opt into the DeepSeek V4.1 Flash 1214
+pilot, replace the `--destination` option and its value with `--pilot`. That
+selects `https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214`.
+Type the exact question at the hidden prompt. Review the question, branch,
+host, KVARK origin and model destination, then enter the fresh code to save.
+Use a private terminal without recording or retained scrollback since the
+preview displays the question. Type the question directly to keep it off your
+clipboard and out of shell history. The helper runs offline and saves only the
+policy. Use your existing KVARK device pairing when you run the question.
+
+To pause this policy, run
+`python3 -B /path/to/hosts/shared/managed_setup.py pause --policy "$HOME/.gluomem/managed/window.json"`.
+This creates the sibling `window.disabled` marker. To resume, wait for any
+invocation using the policy to end, remove that exact marker, and start a new
+invocation. To change the question or model, create a fresh policy filename.
+
+For a manually prepared policy, set `agent` to `primary`. Set
+`model_destination` to your approved HTTPS Chat Completions base URL followed
+by `#` and the exact model ID. Keep a separate policy file for each host and
+question. The provider must return the same model ID and a single finished
+answer.
+
+Use the same destination as the saved policy in the `--destination` argument.
+If you selected `--pilot` during setup, pass
+`https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214` here. Use the
+installed executable named `pi` or `opencode` that matches the policy.
+
+```sh
+python3 -B shared/managed_ask.py \
+  --policy "$HOME/.gluomem/managed/window.json" \
+  --device "$HOME/.gluomem/managed/device" \
+  --binary "$HOME/.local/bin/pi" \
+  --destination 'https://models.example/v1#approved-model'
+```
+
+Enter the API key at the hidden terminal prompt. Review the model, question
+and note. Type the fresh code shown, a space, then an exact excerpt to send
+only that text with the question. To approve the full note, type the code,
+a space, then `/all`. Input is hidden. Press Enter to cancel. A missing,
+incorrect or reused code stops the request before the model sees the note.
+OpenRouter requests use low reasoning effort. Other endpoints receive
+standard non-streaming Chat Completions requests.
+
+Review happens after the question has reached KVARK. The dispatcher retrieves
+the note once through the device preview endpoint and holds the corresponding
+receipt in the owner process. It asks KVARK to validate that same receipt
+before sending the approved excerpt to the model and again before releasing
+the answer. The review and model receive only the fields they need, and the
+native subprocess receives the question and released answer.
+
+For a second lookup, add a distinct, exact `followup_question` string to the
+private terminal policy. For example, ask “Which delivery window was approved?”
+Check the KVARK origin and next query before approving the first excerpt.
+This approval sends that query to KVARK. Review the new note and model
+destination separately. At each prompt type the fresh code shown, a space,
+then `/all` or an exact excerpt. Input is hidden. Press Enter to cancel.
+A missing or incorrect code stops the whole request. Only the original
+question and both approved excerpts go to the model.
+Together the excerpts may use 1,500 UTF-8 bytes including two separating
+newlines. KVARK must validate both receipts together before generation and
+again before release. Omit the field for the usual single lookup.
+
+To review a personal fact once, use the same command with `--review-fact`.
+Keep the approved single-question policy unchanged. It must contain neither
+`followup_question` nor `personal_fact`. Copy the selected fact reference
+in KVARK and paste it only at the hidden reference prompt, before entering
+your model key. Press Enter on an empty line to cancel. Clear your clipboard
+afterward. Never put the reference on the command line or in an environment
+variable. The runner keeps it in memory for this dispatch only.
+
+The prompt accepts a single JSON object of at most 1,024 UTF-8 bytes, such as
+`{"personal_fact":{"source_id":"592b1d7b-6398-415a-8515-f590a9604934","version":1}}`.
+It rejects malformed references and extra or duplicate fields before asking
+for the model key. The source must be a canonical lowercase
+UUID and the version an integer between 1 and 2,147,483,647. For an existing
+policy with an embedded `personal_fact`, omit the flag and leave out
+`followup_question`.
+
+KVARK previews that exact record and version. If the displayed note describes you, type the fresh code shown,
+a space, then `/all` or the exact text you approve. Input is hidden. Press
+Enter to cancel. The approved text may use up to 1,500 UTF-8 bytes.
+The runner validates the preview receipt before sending the
+selected text and again before releasing the answer. The record ID and
+version stay between the trusted runner and KVARK. This policy works only
+with the reviewed terminal command.
+
+A checkout revision change, changed pairing, denied receipt validation or
+temporary outage stops delivery. Pause with the policy’s sibling `.disabled`
+marker or revoke the device in KVARK. Pausing cannot retrieve information
+already sent to a model. There is no fallback to ordinary recall, automatic
+retry, persistent memory write, team search or sync.
+
+### Review one team passage
+
+Use the reviewed terminal command with `--team-reference` and your existing
+single-question pairing policy. Omit `followup_question` and `personal_fact`
+from the policy. Copy the reference for the selected team passage in KVARK and
+paste it at the hidden reference prompt. The clipboard contains a JSON object
+with one `team_reference` field whose value is canonical standard Base64, up to
+4,096 characters. Keep the reference out of command arguments, environment
+variables and policy files. Press Enter to cancel the paste or review.
+
+The runner sends only the reference to KVARK to preview the approved wording.
+Review the team passage, question and model destination in the terminal. Enter
+the fresh code, a space, then `/all` or the exact excerpt to send to the model.
+Approved text is limited to 1,500 UTF-8 bytes. The model receives the question
+and selected text. Pi or OpenCode receives the answer after KVARK validates the
+receipt before generation and again before release. The reference and receipt
+stay between the runner and KVARK for this turn. Revocation or pause blocks
+delivery. The flag is mutually exclusive with `--review-fact` and uses one
+team passage per request.
