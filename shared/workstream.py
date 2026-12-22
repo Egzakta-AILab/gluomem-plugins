@@ -31,7 +31,13 @@ class BurstReader(CodingReader):
         self.limited_until = 0
 
     def __call__(self):
+        return self.resume()
+
+    def resume(self, *, for_mcp=False):
+        parent_resume = getattr(super(), "resume", None)
         if monotonic() < self.limited_until:
+            if parent_resume is not None:
+                self.reset_changes()
             # A skipped read must still fail closed on a branch or policy change.
             try:
                 self._check()
@@ -45,7 +51,10 @@ class BurstReader(CodingReader):
             }
         previous = self.previous
         self.reset()  # Failed, empty and pending reads never prime the limit.
-        result = super().__call__()
+        if parent_resume is None:
+            result = super().__call__()
+        else:
+            result = parent_resume(for_mcp=for_mcp)
         if result.get("status") == "ready" and result.get("packet") and not result.get("pending"):
             digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).digest()
             now = monotonic()
