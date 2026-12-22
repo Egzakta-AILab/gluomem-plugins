@@ -189,6 +189,24 @@ does not authorize a third-party provider. Use only a trusted machine,
 host installation, Git checkout, terminal and model endpoint. The runner
 uses isolated profiles without OS-level process or network isolation.
 
+To ask once from the intended checkout, run the following command in a private
+terminal. Set the KVARK HTTPS origin, the absolute paths to your existing device
+token file and trusted agent executable, and your approved model destination.
+The optional Personal package exposes this same command as `gluomem-personal kvark`.
+
+```sh
+python3 -B /path/to/hosts/shared/managed_ask.py \
+  --origin "$KVARK_ORIGIN" --device "$DEVICE_FILE" --binary "$AGENT_BINARY" \
+  --destination "$MODEL_URL#$MODEL_ID"
+```
+
+Confirm the question and destination first. At the second review choose the
+exact excerpt. Press Enter to cancel. The temporary policy is removed on normal
+exit or cancellation. A forced exit may leave a private file. Use `--team-reference`
+to select a team passage or `--review-fact` to select a specific personal record.
+
+### Keep a question for later review
+
 From anywhere inside the intended checkout, you can prepare a policy for one
 exact question. Use an existing owner-only directory outside the checkout and a
 fresh filename. If you need to create the directory, use

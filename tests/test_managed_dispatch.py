@@ -897,3 +897,53 @@ def test_team_reference_requires_single_question_policy(session, policy_field, v
     with pytest.raises(ValueError):
         session["dispatch"](team_reference=TEAM_REFERENCE, expected_destination=TARGET)
     assert not session["pair"]["requests"]
+
+
+@pytest.mark.parametrize("host,flag", [
+    ("pi", ""), ("opencode", "--team-reference"), ("pi", "--review-fact"),
+])
+def test_ask_once(session, monkeypatch, capsys, host, flag):
+    pair = session["pair"]
+    session["host"] = host
+    monkeypatch.chdir(pair["checkout"])
+    origin = json.loads(pair["policy"].read_text())["origin"]
+    monkeypatch.setattr(sys, "argv", [
+        "managed_ask.py", "--origin", origin, "--device", str(pair["token"]),
+        "--binary", f"/trusted/{host}", "--destination", TARGET, *([flag] if flag else []),
+    ])
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    replies = pair["endpoint_replies"]
+    replies[TEAM_PREVIEW] = replies[PREVIEW]
+    replies[TEAM_VALIDATE] = {"valid": True}
+    replies[FACT_PREVIEW] = dict(replies[PREVIEW], personal_fact=FACT_PIN)
+    original = gateway.secrets.token_hex
+    monkeypatch.setattr(gateway.secrets, "token_hex", lambda n: "a"*(2*n) if n in (4, 8) else original(n))
+    inputs = [QUESTION, "aaaaaaaa"]
+    if flag:
+        inputs.append(TEAM_REFERENCE if flag == "--team-reference" else REFERENCE)
+    inputs.extend(["fake-key", ("a"*16 if flag else "1-aaaaaaaa") + " " + EXCERPT])
+    monkeypatch.setattr(managed_ask.getpass, "getpass", lambda _: inputs.pop(0))
+    paths = []
+
+    def dispatch(**kwargs):
+        path = kwargs["policy_file"]
+        paths.append(path)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+        assert pair["checkout"] not in path.parents
+        return gateway.dispatch(**kwargs)
+
+    monkeypatch.setattr(managed_ask, "dispatch", dispatch)
+    calls = []
+    monkeypatch.setattr(managed_ask, "ask_provider", lambda *args: calls.append(args) or "North")
+    assert managed_ask.main() == 0
+    assert len(paths) == 1 and not paths[0].parent.exists()
+    assert calls == [(TARGET, QUESTION, EXCERPT, "fake-key")]
+    out, err = capsys.readouterr()
+    assert all(v not in out + err for v in (TEAM_TOKEN, TOKEN, RECEIPT, "fake-key"))
+    if flag == "--team-reference":
+        assert "KVARK receives the team reference only" in out
+        assert QUESTION not in str(pair["requests"])
+    else:
+        assert pair["requests"][0][2]["query"] == QUESTION

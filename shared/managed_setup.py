@@ -14,10 +14,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from kvark_managed import _git, _in_checkout, _origin, _read_private, _validate_question
-from managed_ask import display
 from managed_dispatch import destination
 
 PILOT = "https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214"
+
+
+def display(text: str) -> str:
+    """Keep readable Unicode while escaping terminal controls and invisible markers."""
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -67,21 +71,23 @@ def _hidden(prompt: str) -> str:
         return getpass.getpass(prompt)
 
 
-def _create(args) -> int:
+def create_policy(
+    path: Path, harness: str, origin: str, target: str, *,
+    temporary: bool = False, team_reference: bool = False,
+) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("Use a private interactive terminal")
-    origin = _origin(args.origin)
-    target = PILOT if args.pilot else args.destination
+    origin = _origin(origin)
     destination(target)
     cwd = Path.cwd()
     checkout = Path(_git(cwd, "rev-parse", "--show-toplevel"))
     branch = _git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
     _git(checkout, "rev-parse", "--verify", "HEAD")
-    if _in_checkout(args.policy, checkout):
+    if _in_checkout(path, checkout):
         raise ValueError("Keep the policy outside the checkout")
 
-    with _private_directory(args.policy) as fd:
-        for name in (args.policy.name, args.policy.with_suffix(".disabled").name):
+    with _private_directory(path) as fd:
+        for name in (path.name, path.with_suffix(".disabled").name):
             try:
                 os.stat(name, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -96,7 +102,7 @@ def _create(args) -> int:
             "checkout": str(checkout),
             "branch": branch,
             "origin": origin,
-            "harness": args.harness,
+            "harness": harness,
             "agent": "primary",
             "model_destination": target,
             "question": question,
@@ -106,24 +112,29 @@ def _create(args) -> int:
             raise ValueError("Private policy exceeds size limit")
         print(f"Checkout  {display(str(checkout))}")
         print(f"Branch    {display(branch)}")
-        print(f"Host      {args.harness}")
+        print(f"Host      {harness}")
         print(f"KVARK     {origin}")
         print(f"Model     {target}")
         print(f"Question {display(question)}")
-        print("When run, the host and KVARK receive this question.")
+        if team_reference:
+            print("The host receives the question. KVARK receives the team reference only.")
+        else:
+            print("When run, the host and KVARK receive this question.")
         print("After separate review, the model receives the question and the approved excerpt.")
         print("The host receives the final answer. Repository files are never shared by this flow.")
         challenge = secrets.token_hex(4)
-        print(f"Enter {challenge} to save this local policy. Press Enter to cancel.", flush=True)
+        action = "ask once" if temporary else "save this local policy"
+        print(f"Enter {challenge} to {action}. Press Enter to cancel.", flush=True)
         if _hidden("> ") != challenge:
             return 1
         if _git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD") != branch:
             raise ValueError("Checkout branch changed")
-        with _private_directory(args.policy) as current_fd:
+        with _private_directory(path) as current_fd:
             if not os.path.samestat(os.fstat(fd), os.fstat(current_fd)):
                 raise ValueError("Policy directory changed")
-            _publish(current_fd, args.policy.name, data)
-    print("Private question policy created.")
+            _publish(current_fd, path.name, data)
+    if not temporary:
+        print("Private question policy created.")
     return 0
 
 
@@ -155,7 +166,9 @@ def main() -> int:
     pause.add_argument("--policy", required=True, type=Path)
     args = parser.parse_args()
     try:
-        return _create(args) if args.command == "create" else _pause(args.policy)
+        if args.command == "pause":
+            return _pause(args.policy)
+        return create_policy(args.policy, args.harness, args.origin, PILOT if args.pilot else args.destination)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError,
             getpass.GetPassWarning, EOFError, KeyboardInterrupt):
         print(

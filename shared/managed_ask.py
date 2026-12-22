@@ -13,6 +13,8 @@ from pathlib import Path
 
 from kvark_managed import parse_fact_reference, parse_team_reference
 from managed_dispatch import Preview, Withheld, destination, dispatch
+from managed_setup import create_policy, display
+from native_session import private_session
 from routing import open_request
 
 _INSTRUCTION = (
@@ -62,11 +64,6 @@ def ask_provider(target: str, question: str, content: str, key: str) -> str:
     ):
         raise Withheld("Incomplete model response")
     return choice["message"]["content"]
-
-
-def display(text: str) -> str:
-    """Keep readable Unicode while escaping terminal controls and invisible markers."""
-    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
 
 
 def _review(preview: Preview) -> bool | str:
@@ -119,9 +116,11 @@ class _OwnerParser(argparse.ArgumentParser):
 
 def main() -> int:
     parser = _OwnerParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--policy", required=True, type=Path)
-    parser.add_argument("--device", required=True, type=Path)
-    parser.add_argument("--binary", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--policy", type=Path, help="Existing private question policy")
+    source.add_argument("--origin", help="KVARK HTTPS origin for one question with a temporary policy")
+    parser.add_argument("--device", required=True, type=Path, help="Absolute path to your private KVARK device token file")
+    parser.add_argument("--binary", required=True, type=Path, help="Absolute path to the trusted pi or opencode executable")
     parser.add_argument(
         "--destination",
         required=True,
@@ -143,6 +142,25 @@ def main() -> int:
         destination(args.destination)
     except ValueError:
         parser.error("Use an HTTPS base URL followed by # and one model ID")
+    if args.origin is None:
+        return _ask(args)
+    if not args.binary.is_absolute() or args.binary.name not in ("pi", "opencode"):
+        parser.error("Use an absolute path to a trusted pi or opencode binary")
+    try:
+        with private_session() as directory:
+            args.policy = Path(directory).resolve() / "question.json"
+            if create_policy(
+                args.policy, args.binary.name, args.origin, args.destination,
+                temporary=True, team_reference=args.team_reference,
+            ):
+                return 1
+            return _ask(args)
+    except (Exception, KeyboardInterrupt):
+        print("Question stopped. Check the checkout, origin and private terminal.", file=sys.stderr)
+        return 1
+
+
+def _ask(args) -> int:
     # Never fall back to echoing credentials or pass them to the coding host.
     try:
         with warnings.catch_warnings():

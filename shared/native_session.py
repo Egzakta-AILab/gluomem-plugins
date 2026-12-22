@@ -7,6 +7,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def private_session():
+    """Keep question files and host profiles out of checkout-supplied temp directories."""
+    return TemporaryDirectory(dir="/tmp")
+
+
 def run_native(
     harness: str,
     binary: Path,
@@ -32,7 +37,7 @@ def run_native(
     ):
         raise ValueError("Missing or invalid native request")
     # Never use a checkout-controlled TMPDIR, PATH or runtime startup options.
-    with TemporaryDirectory(dir="/tmp") as tmp:
+    with private_session() as tmp:
         root = Path(tmp)
         home, workspace = root / "home", root / "workspace"
         profile, config = home / "pi", home / "config/opencode"

@@ -124,3 +124,40 @@ def test_checkout_alias_rejected_for_setup_policy_and_device(create, monkeypatch
         managed.ManagedReader(path, token, lambda: context, reviewed=True)
     with pytest.raises(ValueError, match="outside the checkout"):
         managed.ManagedReader(in_checkout, token, lambda: context, reviewed=True)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "interrupt", "pause"])
+def test_ask_once_cleans_up_on_stop(create, monkeypatch, stop):
+    ask = importlib.import_module("managed_ask")
+    _, path, _ = create
+    token = path.parent / "device"
+    token.write_text("kvark_mem_" + "a" * 43)
+    token.chmod(0o600)
+    import tempfile
+
+    monkeypatch.setattr(ask, "private_session", lambda: tempfile.TemporaryDirectory(dir=path.parent))
+    monkeypatch.setattr(sys, "argv", [
+        "managed_ask.py", "--origin", "https://kvark.example", "--device", str(token),
+        "--binary", "/trusted/pi", "--destination", "https://models.example/v1#custom",
+    ])
+    inputs = iter(["Which delivery window was approved?", "aaaaaaaa"])
+
+    observed = []
+
+    def enter(prompt):
+        if "Model API key" not in prompt:
+            return next(inputs)
+        observed.extend(path.parent.glob("*/question.json"))
+        if stop == "interrupt":
+            raise KeyboardInterrupt
+        if stop == "pause":
+            monkeypatch.setenv("GLUOMEM_DISABLED", "1")
+            return "fake-key"
+        return ""
+
+    monkeypatch.setattr(ask.getpass, "getpass", enter)
+    monkeypatch.setattr(importlib.import_module("managed_dispatch"), "run_native",
+                        lambda *args: pytest.fail("Started a host"))
+    assert ask.main() == 1
+    assert len(observed) == 1
+    assert list(path.parent.iterdir()) == [token]
