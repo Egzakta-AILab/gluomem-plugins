@@ -1,5 +1,9 @@
 # GluoMem plugins
 
+[Pair Pi or OpenCode with a private task](coding-hosts.md). Both clients use the
+official GluoMem coding reader over stdio. No prompt capture or company access is
+available through this integration.
+
 ## Pause all plugin memory
 
 Create an empty file named `disabled` inside `~/.gluomem` (or the absolute
