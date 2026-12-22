@@ -13,7 +13,7 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
 
-from kvark_managed import HostContext, ManagedReader, _origin, _read_private
+from kvark_managed import HostContext, ManagedReader, PairedDevice, _origin, _read_private
 from native_session import run_native
 
 
@@ -94,7 +94,7 @@ def _stream(model: str, answer: str) -> bytes:
 def dispatch(
     *,
     policy_file: Path,
-    device_token_file: Path,
+    device_token_file: Path | PairedDevice,
     binary: Path,
     approve: Callable[[Preview], bool | str],
     complete: Callable[[str, str, str], str],
@@ -111,7 +111,10 @@ def dispatch(
     _, model = destination(target)
     if (fact_reference is not None or team_reference is not None) and expected_destination != target:
         raise Withheld("Unapproved reference destination")
-    if binary.name != harness or not binary.is_absolute():
+    if (
+        binary.name != harness or not binary.is_absolute()
+        or isinstance(device_token_file, PairedDevice) and device_token_file.binary != binary
+    ):
         raise Withheld("Use the approved host executable")
     context = HostContext(
         Path(policy["checkout"]),

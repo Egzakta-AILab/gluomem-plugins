@@ -97,6 +97,41 @@ def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
+PAIRING_LIMIT = 16 * 1024
+
+
+def device_token(value: str) -> str:
+    if not re.fullmatch(r"kvark_mem_[A-Za-z0-9_-]{43}", value):
+        raise ValueError("Expected a KVARK memory device token")
+    return value
+
+
+@dataclass(frozen=True, repr=False)
+class PairedDevice:
+    path: Path
+    stamp: tuple[int, ...]
+    origin: str
+    binary: Path
+    destination: str
+    token: str
+
+    @classmethod
+    def load(cls, path: Path, checkout: Path | None = None) -> PairedDevice:
+        raw, stamp = _read_private(path, checkout, PAIRING_LIMIT)
+        data = json.loads(raw, object_pairs_hook=_unique_fields)
+        if (
+            not isinstance(data, dict) or set(data) != {"origin", "binary", "destination", "token"}
+            or not all(isinstance(v, str) and v.isprintable() for v in data.values())
+        ):
+            raise ValueError("Invalid pairing")
+        binary = Path(data["binary"])
+        if not binary.is_absolute() or binary.name != path.stem:
+            raise ValueError("Unexpected paired executable")
+        return cls(
+            path, stamp, _origin(data["origin"]), binary, data["destination"], device_token(data["token"])
+        )
+
+
 def _validate_question(question: str) -> None:
     if not isinstance(question, str) or not 1 <= len(question) <= 4096 or question.strip() != question:
         raise ValueError("Policy requires an exact approved question")
@@ -132,7 +167,7 @@ class ManagedReader:
     def __init__(
         self,
         policy_file: Path,
-        device_token_file: Path,
+        device_token_file: Path | PairedDevice,
         current_context: Callable[[], HostContext | None],
         *,
         reviewed: bool = False,
@@ -225,10 +260,18 @@ class ManagedReader:
             raise ValueError("Expected distinct questions")
         personal_fact = _fact_pin(data["personal_fact"]) if "personal_fact" in data else self._session_fact
         origin = _origin(data["origin"])
-        token, token_stamp = _read_private(self._token_file, checkout, 128)
-        token = token.removesuffix("\n")
-        if not re.fullmatch(r"kvark_mem_[A-Za-z0-9_-]{43}", token):
-            raise ValueError("Expected a KVARK memory device token")
+        device = self._token_file
+        if isinstance(device, PairedDevice):
+            if (
+                PairedDevice.load(device.path, checkout) != device
+                or device.origin != origin or device.binary.name != context.harness
+                or device.destination != context.model_destination
+            ):
+                raise ValueError("Pairing changed")
+            token, token_stamp = device.token, device.stamp
+        else:
+            raw, token_stamp = _read_private(device, checkout, 128)
+            token = device_token(raw.removesuffix("\n"))
         head = _git(checkout, "rev-parse", "--verify", "HEAD")
         return _Authorization(context, policy, policy_stamp, token, token_stamp, origin, questions, head, personal_fact)
 

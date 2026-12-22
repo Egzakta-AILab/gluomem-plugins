@@ -13,7 +13,10 @@ import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
-from kvark_managed import _git, _in_checkout, _origin, _read_private, _validate_question
+from kvark_managed import (
+    PAIRING_LIMIT, PairedDevice, _file_stamp, _git, _in_checkout, _origin, _read_private, _validate_question, device_token,
+)
+from native_session import HOST_VERSIONS
 from managed_dispatch import destination
 
 PILOT = "https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214"
@@ -69,6 +72,95 @@ def _hidden(prompt: str) -> str:
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         return getpass.getpass(prompt)
+
+
+def _pairing_path(host: str) -> Path:
+    if host not in HOST_VERSIONS:
+        raise ValueError("Unknown agent")
+    return Path.home() / ".gluomem-device" / f"{host}.json"
+
+
+def pair_device() -> int:
+    print("Enter the HTTPS address of KVARK, the full path to pi or opencode,")
+    print("and the approved model base URL followed by #model. No network request is made.")
+    try:
+        origin = _origin(input("KVARK origin > ").strip())
+    except ValueError:
+        print("Use the KVARK HTTPS origin without a path or trailing slash.")
+        return 1
+    binary = Path(input("Agent executable > ").strip()).expanduser()
+    if not (
+        binary.name in HOST_VERSIONS and binary.is_absolute() and str(binary).isprintable()
+        and binary.is_file() and os.access(binary, os.X_OK)
+    ):
+        print("Use the full path of a trusted pi or opencode executable.")
+        return 1
+    path = _pairing_path(binary.name)
+    target = input("Model destination > ").strip()
+    try:
+        destination(target)
+    except ValueError:
+        print("Use an approved HTTPS model URL followed by # and its model ID.")
+        return 1
+    if any(os.path.lexists(parent / ".git") for parent in path.parents):
+        raise ValueError("Keep the pairing outside a checkout")
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    with _private_directory(path) as fd:
+        if os.path.lexists(path):
+            print(f"{binary.name} is already paired. Unpair it before replacing its token.")
+            return 1
+        print(f"Save {display(str(binary))} for {origin} and {display(target)}.")
+        print("Paste a KVARK device token to save it on this computer. Press Enter to cancel.")
+        token = _hidden("Device token (hidden) > ")
+        if not token:
+            return 1
+        try:
+            device_token(token)
+        except ValueError:
+            print("Expected a KVARK device token. No pairing saved.")
+            return 1
+        data = dict(origin=origin, binary=str(binary), destination=target, token=token)
+        payload = json.dumps(data).encode()
+        if len(payload) > PAIRING_LIMIT:
+            raise ValueError("Pairing too large")
+        _publish(fd, path.name, payload)
+    print(f"Saved locally. Ask a question with gluomem-personal kvark {binary.name}.")
+    return 0
+
+
+def paired_device(host: str) -> PairedDevice:
+    device = PairedDevice.load(_pairing_path(host))
+    destination(device.destination)
+    return device
+
+
+def pairing_status() -> int:
+    failed = False
+    for host in HOST_VERSIONS:
+        try:
+            device = paired_device(host)
+        except FileNotFoundError:
+            print(f"{host} is not paired.")
+        except (ValueError, OSError, RecursionError):
+            failed = True
+            print(f"Cannot read {host}. Check ~/.gluomem-device/{host}.json or move it aside to pair again.")
+        else:
+            print(f"{host} paired locally with {device.origin} and {display(device.destination)}")
+    print("Server access has not been checked.")
+    return int(failed)
+
+
+def unpair_device(host: str) -> int:
+    device = paired_device(host)
+    print(f"Remove {host} for {device.origin} from this computer. Revoke the token in KVARK separately.")
+    if input("Remove this pairing? [y/N] ").lower() not in ("y", "yes"):
+        return 1
+    with _private_directory(device.path) as fd:
+        if _file_stamp(os.stat(device.path.name, dir_fd=fd, follow_symlinks=False)) != device.stamp:
+            raise ValueError("Pairing changed")
+        os.unlink(device.path.name, dir_fd=fd)
+    print(f"Removed the local {host} pairing.")
+    return 0
 
 
 def create_policy(
@@ -157,7 +249,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", allow_abbrev=False)
     create.add_argument("--policy", required=True, type=Path)
-    create.add_argument("--harness", required=True, choices=("pi", "opencode"))
+    create.add_argument("--harness", required=True, choices=HOST_VERSIONS)
     create.add_argument("--origin", required=True)
     target = create.add_mutually_exclusive_group(required=True)
     target.add_argument("--pilot", action="store_true", help="Select OpenRouter DeepSeek V4.1 Flash 1214")

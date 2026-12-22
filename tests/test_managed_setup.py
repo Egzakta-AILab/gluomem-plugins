@@ -161,3 +161,62 @@ def test_ask_once_cleans_up_on_stop(create, monkeypatch, stop):
     assert ask.main() == 1
     assert len(observed) == 1
     assert list(path.parent.iterdir()) == [token]
+
+
+@pytest.mark.parametrize("problem", ["cancel", "invalid", "oversize", "checkout", "link", "existing", "permissions"])
+def test_pair_refuses_unsafe_storage_and_never_replaces_credentials(
+    create, monkeypatch, tmp_path, capsys, problem
+):
+    ask = importlib.import_module("managed_ask")
+    _, _, checkout = create
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    home = checkout if problem == "checkout" else tmp_path.resolve()
+    monkeypatch.setenv("HOME", str(home))
+    folder = home / ".gluomem-device"
+    if problem == "link":
+        folder.symlink_to(checkout, target_is_directory=True)
+    if problem in ("existing", "permissions"):
+        folder.mkdir(mode=0o700)
+    if problem == "permissions":
+        folder.chmod(0o755)
+    if problem == "existing":
+        (folder / "pi.json").write_bytes(b"keep")
+    binary = tmp_path.resolve() / "pi"
+    binary.touch(mode=0o700)
+    target = "https://models.example/v1#" + ("x" * 17000 if problem == "oversize" else "test")
+    public = iter(["https://kvark.example", str(binary), target])
+    monkeypatch.setattr("builtins.input", lambda _: next(public))
+    monkeypatch.setattr(sys, "argv", ["managed_ask.py", "pair"])
+
+    def secret(_):
+        if problem == "oversize":
+            return "kvark_mem_" + "a" * 43
+        assert problem in {"cancel", "invalid"}
+        return "" if problem == "cancel" else "not-a-device-token"
+
+    monkeypatch.setattr(ask.getpass, "getpass", secret)
+    assert ask.main() == 1
+    assert "not-a-device-token" not in "".join(capsys.readouterr())
+    if problem == "existing":
+        assert (folder / "pi.json").read_bytes() == b"keep"
+    else:
+        assert not (folder / "pi.json").exists()
+    assert list(checkout.iterdir()) == [checkout / ".git"]
+
+
+def test_bad_pairing_cannot_hide_other_agent_or_leak_values(tmp_path, monkeypatch, capsys):
+    ask = importlib.import_module("managed_ask")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    folder = tmp_path / ".gluomem-device"
+    folder.mkdir(mode=0o700)
+    for host in ("pi", "opencode"):
+        path = folder / f"{host}.json"
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(dict(origin="https://kvark.example", binary=f"/bin/{host}",
+                                        destination=None if host == "pi" else setup.PILOT,
+                                        token="kvark_mem_" + "a" * 43)))
+    monkeypatch.setattr(sys, "argv", ["managed_ask.py", "status"])
+    assert ask.main() == 1
+    output = "".join(capsys.readouterr())
+    assert "pi.json" in output and "opencode paired" in output
+    assert "kvark_mem_" not in output

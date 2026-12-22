@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+HOST_VERSIONS = {"pi": "1.10.0", "opencode": "1.19.6"}
+
 
 def private_session():
     """Keep question files and host profiles out of checkout-supplied temp directories."""
@@ -23,8 +25,7 @@ def run_native(
     timeout: float = 120,
 ) -> str:
     """Use operator-trusted installations. This isolates profiles, not the OS."""
-    versions = {"pi": "1.10.0", "opencode": "1.19.6"}
-    if harness not in versions or not binary.is_absolute():
+    if harness not in HOST_VERSIONS or not binary.is_absolute():
         raise ValueError("Expected a supported host and absolute executable")
     if not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", gateway):
         raise ValueError("Expected loopback gateway")
@@ -80,7 +81,7 @@ def run_native(
                 raise RuntimeError("Empty native response")
             return result.stdout.strip()
 
-        if run("--version") != versions[harness]:
+        if run("--version") != HOST_VERSIONS[harness]:
             raise RuntimeError("Unsupported native host version")
         env["GM_SESSION_TOKEN"] = session_token
         if harness == "pi":

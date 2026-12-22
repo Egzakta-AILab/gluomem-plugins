@@ -189,7 +189,20 @@ does not authorize a third-party provider. Use only a trusted machine,
 host installation, Git checkout, terminal and model endpoint. The runner
 uses isolated profiles without OS-level process or network isolation.
 
-To ask once from the intended checkout, run the following command in a private
+With the paired Personal release, run `gluomem-personal kvark pair` once for
+each trusted agent. Enter the KVARK origin, full executable path and approved
+model destination. At the hidden prompt, paste a device token created for that
+agent. Only these settings and the device token are stored in an owner-only
+file in `~/.gluomem-device`. No request is sent during pairing.
+
+Use `gluomem-personal kvark pi` or `gluomem-personal kvark opencode` to ask.
+Add `--review-fact` for one record or `--team-reference` for a shared passage.
+Review is required on every turn. To check local settings run
+`gluomem-personal kvark status`. Use `gluomem-personal kvark unpair pi`
+or `gluomem-personal kvark unpair opencode` to remove a local pairing.
+Revoke the device in KVARK to stop access with any other copy of the token.
+
+To ask once from the intended checkout without a saved pairing, run the following command in a private
 terminal. Set the KVARK HTTPS origin, the absolute paths to your existing device
 token file and trusted agent executable, and your approved model destination.
 The optional Personal package exposes this same command as `gluomem-personal kvark`.

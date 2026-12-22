@@ -947,3 +947,85 @@ def test_ask_once(session, monkeypatch, capsys, host, flag):
         assert QUESTION not in str(pair["requests"])
     else:
         assert pair["requests"][0][2]["query"] == QUESTION
+
+
+@pytest.mark.parametrize("host,revoke", [("pi", False), ("opencode", False), ("pi", True)])
+def test_daily_pair_and_ask(session, monkeypatch, capsys, tmp_path, host, revoke):
+    pair = session["pair"]
+    session["host"] = host
+    monkeypatch.chdir(pair["checkout"])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+
+    def command(*args):
+        with monkeypatch.context() as cli:
+            cli.setattr(sys, "argv", ["managed_ask.py", *args])
+            return managed_ask.main()
+
+    binary = tmp_path / host
+    binary.touch(mode=0o700)
+    origin = json.loads(pair["policy"].read_text())["origin"]
+    public = iter([origin, str(binary), TARGET])
+    monkeypatch.setattr("builtins.input", lambda _: next(public))
+    hidden = iter([TOKEN])
+    monkeypatch.setattr(managed_ask.getpass, "getpass", lambda _: next(hidden))
+    assert command("pair") == 0
+    saved = Path.home() / ".gluomem-device" / f"{host}.json"
+    assert saved.stat().st_mode & 0o777 == 0o600
+    assert saved.parent.stat().st_mode & 0o777 == 0o700
+    before = saved.read_bytes()
+    out, err = capsys.readouterr()
+    assert TOKEN not in out + err
+    assert command("status") == 0
+    out, err = capsys.readouterr()
+    assert host in out and TOKEN not in out + err
+    assert pair["requests"] == []
+
+    team = host == "opencode"
+    replies = pair["endpoint_replies"]
+    replies[TEAM_PREVIEW] = replies[PREVIEW]
+    replies[TEAM_VALIDATE] = replies[VALIDATE]
+    original = gateway.secrets.token_hex
+    monkeypatch.setattr(gateway.secrets, "token_hex", lambda n: "a"*(2*n) if n in (4, 8) else original(n))
+    inputs = [QUESTION, "aaaaaaaa", *([TEAM_REFERENCE] if team else []), "fake-key"]
+
+    def answer(_):
+        if inputs:
+            return inputs.pop(0)
+        if revoke:
+            monkeypatch.setattr("builtins.input", lambda _: "yes")
+            assert command("unpair", host) == 0
+        return ("a"*16 if team else "1-aaaaaaaa") + " " + EXCERPT
+
+    monkeypatch.setattr(managed_ask.getpass, "getpass", answer)
+    calls = session["calls"]
+    monkeypatch.setattr(managed_ask, "ask_provider", lambda *args: calls.append(args) or "North")
+    assert command(host, *(["--team-reference"] if team else [])) == int(revoke)
+    out, err = capsys.readouterr()
+    assert all(v not in out + err for v in (TEAM_TOKEN, TOKEN, RECEIPT, "fake-key"))
+    assert list(pair["checkout"].iterdir()) == [pair["checkout"] / ".git"]
+    if revoke:
+        assert not saved.exists() and not calls and "North" not in out
+        assert pair["requests"] == [(PREVIEW, f"Bearer {TOKEN}", {"query": QUESTION})]
+    else:
+        assert saved.read_bytes() == before
+        assert calls == [(TARGET, QUESTION, EXCERPT, "fake-key")]
+        assert out.endswith("North\n")
+        preview, validate = (TEAM_PREVIEW, TEAM_VALIDATE) if team else (PREVIEW, VALIDATE)
+        body = {"reference": TEAM_TOKEN} if team else {"query": QUESTION}
+        assert pair["requests"] == [(preview, f"Bearer {TOKEN}", body)] + [
+            (validate, f"Bearer {TOKEN}", {"receipt": RECEIPT})
+        ] * 2
+
+
+def test_saved_pairing_rejects_same_named_executable(session):
+    pair = session["pair"]
+    device = pair["token"].with_name("pi.json")
+    device.touch(mode=0o600)
+    origin = json.loads(pair["policy"].read_text())["origin"]
+    device.write_text(json.dumps(dict(origin=origin, binary="/trusted/pi", destination=TARGET, token=TOKEN)))
+    with pytest.raises(gateway.Withheld, match="executable"):
+        gateway.dispatch(policy_file=pair["policy"], device_token_file=gateway.PairedDevice.load(device),
+                         binary=Path("/other/pi"), approve=lambda _: True, complete=lambda *_: "North")
+    assert not pair["requests"]
