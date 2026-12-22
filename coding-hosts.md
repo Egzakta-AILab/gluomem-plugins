@@ -198,7 +198,11 @@ file in `~/.gluomem-device`. No request is sent during pairing.
 Use `gluomem-personal kvark pi` or `gluomem-personal kvark opencode` to ask.
 Add `--review-fact` for one record or `--team-reference` for a shared passage.
 Review is required on every turn. To check local settings run
-`gluomem-personal kvark status`. Use `gluomem-personal kvark unpair pi`
+`gluomem-personal kvark status`. Pause a saved pairing with
+`gluomem-personal kvark pause pi` and restore it with
+`gluomem-personal kvark resume pi`. Substitute `opencode` for OpenCode.
+The other agent and explicit token files are independent. A pending review
+requires a fresh question after resuming. Use `gluomem-personal kvark unpair pi`
 or `gluomem-personal kvark unpair opencode` to remove a local pairing.
 Revoke the device in KVARK to stop access with any other copy of the token.
 

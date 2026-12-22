@@ -10,7 +10,7 @@ import secrets
 import subprocess
 import sys
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from kvark_managed import (
@@ -52,7 +52,7 @@ def _private_directory(path: Path):
         os.close(fd)
 
 
-def _publish(fd: int, name: str, data: bytes) -> None:
+def _publish(fd: int, name: str, data: bytes, *, replace: bool = False) -> None:
     # Publish a complete file in one operation. link never replaces an entry.
     temporary = ".setup-" + secrets.token_hex(16)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -63,9 +63,13 @@ def _publish(fd: int, name: str, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        if replace:
+            os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+        else:
+            os.link(temporary, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
     finally:
-        os.unlink(temporary, dir_fd=fd)
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=fd)
 
 
 def _hidden(prompt: str) -> str:
@@ -78,6 +82,14 @@ def _pairing_path(host: str) -> Path:
     if host not in HOST_VERSIONS:
         raise ValueError("Unknown agent")
     return Path.home() / ".gluomem-device" / f"{host}.json"
+
+
+def _pairing_payload(origin: str, binary: Path, target: str, token: str, *, paused: bool = False) -> bytes:
+    data = dict(origin=origin, binary=str(binary), destination=target, token=token)
+    suspended = json.dumps({**data, "paused": True}).encode()
+    if len(suspended) > PAIRING_LIMIT:
+        raise ValueError("Pairing too large")
+    return suspended if paused else json.dumps(data).encode()
 
 
 def pair_device() -> int:
@@ -119,11 +131,7 @@ def pair_device() -> int:
         except ValueError:
             print("Expected a KVARK device token. No pairing saved.")
             return 1
-        data = dict(origin=origin, binary=str(binary), destination=target, token=token)
-        payload = json.dumps(data).encode()
-        if len(payload) > PAIRING_LIMIT:
-            raise ValueError("Pairing too large")
-        _publish(fd, path.name, payload)
+        _publish(fd, path.name, _pairing_payload(origin, binary, target, token))
     print(f"Saved locally. Ask a question with gluomem-personal kvark {binary.name}.")
     return 0
 
@@ -145,9 +153,32 @@ def pairing_status() -> int:
             failed = True
             print(f"Cannot read {host}. Check ~/.gluomem-device/{host}.json or move it aside to pair again.")
         else:
-            print(f"{host} paired locally with {device.origin} and {display(device.destination)}")
+            state = "paused" if device.paused else "paired locally"
+            print(f"{host} {state} with {device.origin} and {display(device.destination)}")
     print("Server access has not been checked.")
     return int(failed)
+
+
+@contextmanager
+def _edit_pairing(device: PairedDevice):
+    import fcntl  # POSIX only. Never hold the lock while waiting for user input.
+
+    with _private_directory(device.path) as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if _file_stamp(os.stat(device.path.name, dir_fd=fd, follow_symlinks=False)) != device.stamp:
+            raise ValueError("Pairing changed")
+        yield fd
+
+
+def pause_device(host: str, paused: bool) -> int:
+    device = paired_device(host)
+    if device.paused != paused:
+        with _edit_pairing(device) as fd:
+            payload = _pairing_payload(device.origin, device.binary, device.destination, device.token, paused=paused)
+            # Replacing the file invalidates pending questions even after a quick resume.
+            _publish(fd, device.path.name, payload, replace=True)
+    print(f"KVARK access for {host} {'paused' if paused else 'resumed'} on this computer.")
+    return 0
 
 
 def unpair_device(host: str) -> int:
@@ -155,9 +186,7 @@ def unpair_device(host: str) -> int:
     print(f"Remove {host} for {device.origin} from this computer. Revoke the token in KVARK separately.")
     if input("Remove this pairing? [y/N] ").lower() not in ("y", "yes"):
         return 1
-    with _private_directory(device.path) as fd:
-        if _file_stamp(os.stat(device.path.name, dir_fd=fd, follow_symlinks=False)) != device.stamp:
-            raise ValueError("Pairing changed")
+    with _edit_pairing(device) as fd:
         os.unlink(device.path.name, dir_fd=fd)
     print(f"Removed the local {host} pairing.")
     return 0

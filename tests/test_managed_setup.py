@@ -220,3 +220,18 @@ def test_bad_pairing_cannot_hide_other_agent_or_leak_values(tmp_path, monkeypatc
     output = "".join(capsys.readouterr())
     assert "pi.json" in output and "opencode paired" in output
     assert "kvark_mem_" not in output
+
+
+def test_pause_full_size_legacy_pairing(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path.resolve()))
+    path = setup._pairing_path("pi")
+    path.parent.mkdir(mode=0o700)
+    data = dict(origin="https://kvark.example", binary="/bin/pi", destination=setup.PILOT,
+                token="kvark_mem_" + "a" * 43)
+    data["destination"] += "x" * (16 * 1024 - len(json.dumps(data)))
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(data))
+    assert setup.pause_device("pi", True) == 0
+    assert setup.paired_device("pi").paused
+    assert setup.pause_device("pi", False) == 0
+    assert json.loads(path.read_text()) == data

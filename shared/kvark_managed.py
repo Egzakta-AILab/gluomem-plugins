@@ -97,7 +97,8 @@ def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-PAIRING_LIMIT = 16 * 1024
+# A full-size pairing from the first release must still have room for the pause flag.
+PAIRING_LIMIT = 16 * 1024 + len(b', "paused": true')
 
 
 def device_token(value: str) -> str:
@@ -114,13 +115,15 @@ class PairedDevice:
     binary: Path
     destination: str
     token: str
+    paused: bool
 
     @classmethod
     def load(cls, path: Path, checkout: Path | None = None) -> PairedDevice:
         raw, stamp = _read_private(path, checkout, PAIRING_LIMIT)
         data = json.loads(raw, object_pairs_hook=_unique_fields)
+        paused = data.pop("paused", False) if isinstance(data, dict) else None
         if (
-            not isinstance(data, dict) or set(data) != {"origin", "binary", "destination", "token"}
+            not isinstance(paused, bool) or set(data) != {"origin", "binary", "destination", "token"}
             or not all(isinstance(v, str) and v.isprintable() for v in data.values())
         ):
             raise ValueError("Invalid pairing")
@@ -128,7 +131,7 @@ class PairedDevice:
         if not binary.is_absolute() or binary.name != path.stem:
             raise ValueError("Unexpected paired executable")
         return cls(
-            path, stamp, _origin(data["origin"]), binary, data["destination"], device_token(data["token"])
+            path, stamp, _origin(data["origin"]), binary, data["destination"], device_token(data["token"]), paused
         )
 
 
@@ -263,7 +266,7 @@ class ManagedReader:
         device = self._token_file
         if isinstance(device, PairedDevice):
             if (
-                PairedDevice.load(device.path, checkout) != device
+                device.paused or PairedDevice.load(device.path, checkout) != device
                 or device.origin != origin or device.binary.name != context.harness
                 or device.destination != context.model_destination
             ):

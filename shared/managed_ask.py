@@ -13,7 +13,7 @@ from pathlib import Path
 
 from kvark_managed import parse_fact_reference, parse_team_reference
 from managed_dispatch import Preview, Withheld, destination, dispatch
-from managed_setup import create_policy, display, pair_device, paired_device, pairing_status, unpair_device
+from managed_setup import create_policy, display, pair_device, paired_device, pairing_status, pause_device, unpair_device
 from native_session import HOST_VERSIONS, private_session
 from routing import disabled, open_request
 
@@ -118,14 +118,15 @@ class _OwnerParser(argparse.ArgumentParser):
 def main() -> int:
     parser = _OwnerParser(
         description=__doc__, allow_abbrev=False,
-        usage="%(prog)s pair | status | unpair AGENT | AGENT [--review-fact | --team-reference]",
+        usage="%(prog)s pair | status | (pause | resume | unpair) AGENT | AGENT [--review-fact | --team-reference]",
         epilog="For manual setup use --origin or --policy with --device, --binary and --destination.",
     )
+    controls = ("pause", "resume", "unpair")
     parser.add_argument(
-        "action", nargs="?", choices=("pair", "status", "unpair", *HOST_VERSIONS),
-        help="Pair an agent, check local pairings, unpair an agent or ask a paired agent",
+        "action", nargs="?", choices=("pair", "status", *controls, *HOST_VERSIONS),
+        help="Manage local KVARK pairings or ask a paired agent",
     )
-    parser.add_argument("agent", nargs="?", choices=HOST_VERSIONS, help="Agent to unpair")
+    parser.add_argument("agent", nargs="?", choices=HOST_VERSIONS, help="Agent to pause, resume or unpair")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--policy", type=Path, help="Existing private question policy")
     source.add_argument("--origin", help="KVARK HTTPS origin for one question with a temporary policy")
@@ -151,9 +152,9 @@ def main() -> int:
     explicit = (args.origin, args.policy, args.device, args.binary, args.destination)
     if args.action and any(value is not None for value in explicit):
         parser.invalid("Paired commands use saved settings")
-    if (args.action == "unpair") != (args.agent is not None):
-        parser.invalid("Specify one agent to unpair")
-    if args.action in ("pair", "unpair", "status") and (args.review_fact or args.team_reference):
+    if (args.action in controls) != (args.agent is not None):
+        parser.invalid("Specify one agent to pause, resume or unpair")
+    if args.action in ("pair", "status", *controls) and (args.review_fact or args.team_reference):
         parser.invalid("References require a question")
     if args.action != "status" and (not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.invalid("Use a private interactive terminal")
@@ -162,12 +163,17 @@ def main() -> int:
             if disabled():
                 print("Plugin memory is paused.")
             return pairing_status()
+        if args.action in ("pause", "resume"):
+            return pause_device(args.agent, args.action == "pause")
         if args.action == "unpair":
             return unpair_device(args.agent)
         if args.action == "pair":
             return pair_device()
         if args.action:
             args.device = paired_device(args.action)
+            if args.device.paused:
+                print(f"{args.action} is paused. Run gluomem-personal kvark resume {args.action}.")
+                return 1
             args.origin = args.device.origin
             args.destination = args.device.destination
             args.binary = args.device.binary

@@ -949,8 +949,11 @@ def test_ask_once(session, monkeypatch, capsys, host, flag):
         assert pair["requests"][0][2]["query"] == QUESTION
 
 
-@pytest.mark.parametrize("host,revoke", [("pi", False), ("opencode", False), ("pi", True)])
-def test_daily_pair_and_ask(session, monkeypatch, capsys, tmp_path, host, revoke):
+@pytest.mark.parametrize("host,change", [
+    ("pi", None), ("opencode", None), ("pi", "unpair"),
+    ("pi", "pause"), ("opencode", "pause-resume"),
+])
+def test_daily_pair_and_ask(session, monkeypatch, capsys, tmp_path, host, change):
     pair = session["pair"]
     session["host"] = host
     monkeypatch.chdir(pair["checkout"])
@@ -974,7 +977,6 @@ def test_daily_pair_and_ask(session, monkeypatch, capsys, tmp_path, host, revoke
     saved = Path.home() / ".gluomem-device" / f"{host}.json"
     assert saved.stat().st_mode & 0o777 == 0o600
     assert saved.parent.stat().st_mode & 0o777 == 0o700
-    before = saved.read_bytes()
     out, err = capsys.readouterr()
     assert TOKEN not in out + err
     assert command("status") == 0
@@ -983,6 +985,16 @@ def test_daily_pair_and_ask(session, monkeypatch, capsys, tmp_path, host, revoke
     assert pair["requests"] == []
 
     team = host == "opencode"
+    ask = (host, "--team-reference") if team else (host,)
+    assert command("pause", host) == 0
+    assert command("status") == 0
+    out, err = capsys.readouterr()
+    assert "paused" in out.lower() and TOKEN not in out + err
+    assert command(*ask) == 1
+    assert pair["requests"] == []
+    assert command("resume", host) == 0
+    before = saved.read_bytes()
+
     replies = pair["endpoint_replies"]
     replies[TEAM_PREVIEW] = replies[PREVIEW]
     replies[TEAM_VALIDATE] = replies[VALIDATE]
@@ -993,27 +1005,35 @@ def test_daily_pair_and_ask(session, monkeypatch, capsys, tmp_path, host, revoke
     def answer(_):
         if inputs:
             return inputs.pop(0)
-        if revoke:
+        if change == "unpair":
             monkeypatch.setattr("builtins.input", lambda _: "yes")
             assert command("unpair", host) == 0
+        elif change:
+            assert command("pause", host) == 0
+            if change == "pause-resume":
+                assert command("resume", host) == 0
         return ("a"*16 if team else "1-aaaaaaaa") + " " + EXCERPT
 
     monkeypatch.setattr(managed_ask.getpass, "getpass", answer)
     calls = session["calls"]
     monkeypatch.setattr(managed_ask, "ask_provider", lambda *args: calls.append(args) or "North")
-    assert command(host, *(["--team-reference"] if team else [])) == int(revoke)
+    assert command(*ask) == int(change is not None)
     out, err = capsys.readouterr()
     assert all(v not in out + err for v in (TEAM_TOKEN, TOKEN, RECEIPT, "fake-key"))
     assert list(pair["checkout"].iterdir()) == [pair["checkout"] / ".git"]
-    if revoke:
-        assert not saved.exists() and not calls and "North" not in out
-        assert pair["requests"] == [(PREVIEW, f"Bearer {TOKEN}", {"query": QUESTION})]
+    preview, validate = (TEAM_PREVIEW, TEAM_VALIDATE) if team else (PREVIEW, VALIDATE)
+    body = {"reference": TEAM_TOKEN} if team else {"query": QUESTION}
+    if change:
+        assert not calls and "North" not in out
+        assert pair["requests"] == [(preview, f"Bearer {TOKEN}", body)]
+        if change == "pause":
+            monkeypatch.setattr("builtins.input", lambda _: "yes")
+            assert command("unpair", host) == 0
+        assert saved.exists() == (change == "pause-resume")
     else:
         assert saved.read_bytes() == before
         assert calls == [(TARGET, QUESTION, EXCERPT, "fake-key")]
         assert out.endswith("North\n")
-        preview, validate = (TEAM_PREVIEW, TEAM_VALIDATE) if team else (PREVIEW, VALIDATE)
-        body = {"reference": TEAM_TOKEN} if team else {"query": QUESTION}
         assert pair["requests"] == [(preview, f"Bearer {TOKEN}", body)] + [
             (validate, f"Bearer {TOKEN}", {"receipt": RECEIPT})
         ] * 2
