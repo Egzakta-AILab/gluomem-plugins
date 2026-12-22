@@ -194,7 +194,7 @@ def unpair_device(host: str) -> int:
 
 def create_policy(
     path: Path, harness: str, origin: str, target: str, *,
-    temporary: bool = False, team_reference: bool = False,
+    temporary: bool = False, reference_only: bool = False,
 ) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("Use a private interactive terminal")
@@ -237,8 +237,8 @@ def create_policy(
         print(f"KVARK     {origin}")
         print(f"Model     {target}")
         print(f"Question {display(question)}")
-        if team_reference:
-            print("The host receives the question. KVARK receives the team reference only.")
+        if reference_only:
+            print("The host receives the question. KVARK receives only the reference you choose.")
         else:
             print("When run, the host and KVARK receive this question.")
         print("After separate review, the model receives the question and the approved excerpt.")

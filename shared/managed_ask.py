@@ -202,7 +202,7 @@ def main() -> int:
             args.policy = Path(directory).resolve() / "question.json"
             if create_policy(
                 args.policy, args.binary.name, args.origin, args.destination,
-                temporary=True, team_reference=args.team_reference,
+                temporary=True, reference_only=args.team_reference or args.review_fact,
             ):
                 return 1
             return _ask(args)

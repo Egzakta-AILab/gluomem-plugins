@@ -551,7 +551,7 @@ def test_personal_fact_requires_owner_confirmation_for_pinned_excerpt(fact_sessi
     assert fact_session["dispatch"]() == "North"
     assert fact_session["calls"] == [(TARGET, QUESTION, EXCERPT)]
     assert fact_session["pair"]["requests"] == [
-        (FACT_PREVIEW, f"Bearer {TOKEN}", {"query": QUESTION, "personal_fact": pin}),
+        (FACT_PREVIEW, f"Bearer {TOKEN}", {"personal_fact": pin}),
         (VALIDATE, f"Bearer {TOKEN}", {"receipt": RECEIPT}),
         (VALIDATE, f"Bearer {TOKEN}", {"receipt": RECEIPT}),
     ]
@@ -731,7 +731,7 @@ def test_paste_terminal_is_one_use(session, monkeypatch, capsys):
     assert managed_ask.main() == 0
     assert calls == [(TARGET, QUESTION, EXCERPT, "fake-key")]
     assert [r[0] for r in pair["requests"]] == [FACT_PREVIEW, VALIDATE, VALIDATE]
-    assert pair["requests"][0][2] == {"query": QUESTION, "personal_fact": FACT_PIN}
+    assert pair["requests"][0][2] == {"personal_fact": FACT_PIN}
     assert pair["policy"].read_bytes() == before
     out, err = capsys.readouterr()
     assert all(v not in out + err for v in (FACT_PIN["source_id"], RECEIPT, "fake-key"))
@@ -942,10 +942,11 @@ def test_ask_once(session, monkeypatch, capsys, host, flag):
     assert calls == [(TARGET, QUESTION, EXCERPT, "fake-key")]
     out, err = capsys.readouterr()
     assert all(v not in out + err for v in (TEAM_TOKEN, TOKEN, RECEIPT, "fake-key"))
-    if flag == "--team-reference":
-        assert "KVARK receives the team reference only" in out
+    if flag:
+        assert "KVARK receives only the reference" in out
         assert QUESTION not in str(pair["requests"])
     else:
+        assert "host and KVARK receive this question" in out
         assert pair["requests"][0][2]["query"] == QUESTION
 
 

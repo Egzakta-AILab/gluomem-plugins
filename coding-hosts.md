@@ -281,7 +281,7 @@ incorrect or reused code stops the request before the model sees the note.
 OpenRouter requests use low reasoning effort. Other endpoints receive
 standard non-streaming Chat Completions requests.
 
-Review happens after the question has reached KVARK. The dispatcher retrieves
+For a search, KVARK receives the question before review. The dispatcher retrieves
 the note once through the device preview endpoint and holds the corresponding
 receipt in the owner process. It asks KVARK to validate that same receipt
 before sending the approved excerpt to the model and again before releasing
@@ -316,7 +316,10 @@ UUID and the version an integer between 1 and 2,147,483,647. For an existing
 policy with an embedded `personal_fact`, omit the flag and leave out
 `followup_question`.
 
-KVARK previews that exact record and version. If the displayed note describes you, type the fresh code shown,
+With a selected record, the client sends KVARK only the record ID and version.
+The question stays on your device until you approve sending it to the model.
+If the server cannot resolve the reference, the client stops without searching.
+If the displayed note describes you, type the fresh code shown,
 a space, then `/all` or the exact text you approve. Input is hidden. Press
 Enter to cancel. The approved text may use up to 1,500 UTF-8 bytes.
 The runner validates the preview receipt before sending the

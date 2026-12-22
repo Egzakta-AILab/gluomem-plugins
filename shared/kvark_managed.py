@@ -287,18 +287,19 @@ class ManagedReader:
             payload = {"receipt": receipts[0]} if operation == "validate" else {"receipts": receipts}
             if self._session_team is not None:
                 operation = "validate-team"
-        elif self._session_team is not None:
+        elif self._session_team is not None or before.personal_fact is not None:
             if operation != "preview" or index != 0:
                 return None
-            operation = "preview-team"
-            payload = {"reference": self._session_team}
+            if self._session_team is not None:
+                operation = "preview-team"
+                payload = {"reference": self._session_team}
+            else:
+                operation = "preview-fact"
+                payload = {"personal_fact": before.personal_fact}
         else:
-            if operation == "recall" and (len(before.questions) != 1 or before.personal_fact is not None):
+            if operation == "recall" and len(before.questions) != 1:
                 return None
             payload = {"query": before.questions[index]}
-            if operation == "preview" and before.personal_fact is not None:
-                operation = "preview-fact"
-                payload["personal_fact"] = before.personal_fact
         request = urllib.request.Request(
             before.origin + "/api/personal-memory/devices/" + operation,
             data=json.dumps(payload).encode("utf-8"),
