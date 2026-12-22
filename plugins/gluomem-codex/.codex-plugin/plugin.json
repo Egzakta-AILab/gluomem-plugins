@@ -1,7 +1,7 @@
 {
   "name": "gluomem-codex",
   "version": "0.2.0",
-  "description": "Dual-target GluoMem memory for Egzakta work and local projects in Codex",
+  "description": "Local-first GluoMem memory in Codex",
   "hooks": "./hooks.json",
   "mcpServers": "./.mcp.json"
 }

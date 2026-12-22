@@ -2,24 +2,20 @@
 
 from __future__ import annotations
 
+from html import escape
 import hashlib
 import os
 import re
 import sqlite3
-import subprocess
+import stat
+import urllib.request
+from urllib.parse import urlsplit
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-try:
-    import tomllib  # Python 3.11+
-except ModuleNotFoundError:  # pragma: no cover
-    tomllib = None  # type: ignore[assignment]
-
 RouteTarget = Literal["company", "local"]
-
-_EGZAKTA_REMOTE_RE = re.compile(r"(?:github\.com[:/]|/)egzakta-ailab/([^/\s.]+)", re.IGNORECASE)
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("pem_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
@@ -84,51 +80,52 @@ def is_chatter_only(text: str) -> bool:
     return norm in _CHATTER_EXACT or len(cleaned) < 10
 
 
-def _read_git_origin(cwd: Path) -> str:
-    # Fast direct .git/config probe first (~0.2ms, zero subprocess overhead)
-    cur = cwd.resolve()
-    for parent in (cur, *cur.parents):
-        git_cfg = parent / ".git" / "config"
-        if git_cfg.is_file():
-            try:
-                raw = git_cfg.read_text(encoding="utf-8", errors="ignore")
-                in_origin = False
-                for line in raw.splitlines():
-                    s = line.strip()
-                    if s.startswith("["):
-                        in_origin = s.lower() == '[remote "origin"]'
-                    elif in_origin and s.lower().startswith("url ="):
-                        return s.split("=", 1)[1].strip()
-            except OSError:
-                break
-            break
+def disabled() -> bool:
+    """Recheck each call so an owner can pause running MCP processes too."""
+    if os.getenv("GLUOMEM_DISABLED") == "1":
+        return True
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(cwd), "remote", "get-url", "origin"],
-            capture_output=True,
-            text=True,
-            timeout=0.35,
-            check=False,
-        )
-        if proc.returncode == 0:
-            return proc.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return ""
+        (home_gluomem_dir() / "disabled").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass  # Unreadable state is not consent.
+    return True
 
 
-def _load_user_overrides() -> tuple[list[str], list[str]]:
-    cfg_path = home_gluomem_dir() / "config.toml"
-    if not cfg_path.is_file() or tomllib is None:
-        return [], []
-    try:
-        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-        routing = data.get("routing") or {}
-        work_folders = [str(p).replace("\\", "/").rstrip("/").lower() for p in routing.get("work_folders", [])]
-        deny_local = [str(p).replace("\\", "/").rstrip("/").lower() for p in routing.get("always_local", [])]
-        return work_folders, deny_local
-    except Exception:
-        return [], []
+def endpoint(target: str) -> tuple[str, str]:
+    """Only explicitly configured company reads may leave the loopback interface."""
+    if disabled():
+        raise ValueError("Memory disabled")
+    if target == "local":
+        url = os.getenv("GLUOMEM_LOCAL_URL", "http://127.0.0.1:8766").rstrip("/")
+        if not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", url):
+            raise ValueError("Invalid local endpoint")
+        key = os.getenv("GLUOMEM_LOCAL_KEY")
+    elif target == "company" and os.getenv("GLUOMEM_ALLOW_COMPANY") == "1":
+        url = os.getenv("GLUOMEM_COMPANY_URL", "").rstrip("/")
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.path or parsed.query or parsed.fragment):
+            raise ValueError("Configure a dedicated HTTPS company origin")
+        key = os.getenv("GLUOMEM_COMPANY_KEY")
+    else:
+        raise ValueError("Target unavailable")
+    if not key or not key.strip():
+        raise ValueError("Missing dedicated credential")
+    return url, key
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def open_request(req: urllib.request.Request, timeout: float):
+    if disabled():
+        raise ValueError("Memory disabled")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    return opener.open(req, timeout=timeout)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,73 +136,58 @@ class RouteDecision:
     namespace: str
     project: str
     reason: str
-    git_origin: str = ""
 
     def to_context_header(self) -> str:
         return (
-            f'<memory_context route="{self.target}" project="{self.project}" '
+            f'<memory_context route="{self.target}" project="{escape(self.project)}" '
             f'tenant="{self.tenant_id}" namespace="{self.namespace}" '
-            f'reason="{self.reason}" local_fallback="available" />'
+            f'reason="{self.reason}" />'
         )
 
 
 def resolve_route(cwd: str | Path, *, principal: str | None = None) -> RouteDecision:
-    """Resolve cross-platform git-remote and meta-repo routing for a working directory."""
-    raw = str(cwd).strip()
-    is_win_drive = bool(re.match(r"^[A-Za-z]:[\\/]", raw))
-    if is_win_drive and os.name != "nt":
-        norm_path = raw.replace("\\", "/").rstrip("/")
-        folder_name = norm_path.rsplit("/", 1)[-1] or "workspace"
-        resolved = Path(norm_path)
-    else:
-        p = Path(raw).expanduser()
+    """A path supplies a display tag only. It never selects an audience."""
+    folder = str(cwd).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or "workspace"
+    owner = principal or os.getenv("GLUOMEM_PRINCIPAL") or "owner"
+    return RouteDecision("local", "local", owner, "personal", folder, "default_local")
+
+
+def _prepare_outbox(path: Path) -> None:
+    root = path.parent
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name != "posix":
+        return  # Use an owner-only profile directory with inherited Windows ACLs.
+    directory = root.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+            or directory.st_mode & 0o022):
+        raise PermissionError("Use a dedicated, owner-controlled outbox directory")
+    # Create the file privately before SQLite opens it. Tighten legacy files and
+    # recovery journals without changing permissions on arbitrary existing folders.
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         try:
-            resolved = p.resolve()
-        except OSError:
-            resolved = p
-        norm_path = str(resolved).replace("\\", "/")
-        folder_name = resolved.name or "workspace"
-    low_path = norm_path.lower()
-    eff_principal = principal or os.environ.get("GLUOMEM_PRINCIPAL") or "mikhail"
-
-    _, always_local = _load_user_overrides()
-    for deny in always_local:
-        if deny and low_path.startswith(deny):
-            return RouteDecision("local", "local", eff_principal, "personal", folder_name, "user_always_local")
-
-    # Meta-repo detection: .../egzakta/<child_repo>/... -> company + sub-project tag
-    parts = [part for part in norm_path.split("/") if part]
-    for idx, seg in enumerate(parts):
-        if seg.lower() == "egzakta" and idx + 1 < len(parts):
-            sub_proj = parts[idx + 1]
-            # Check inner child repo git origin first
-            sub_root = Path("/".join(parts[: idx + 2]))
-            if norm_path.startswith("/"):
-                sub_root = Path("/" + str(sub_root))
-            origin = _read_git_origin(resolved) or _read_git_origin(sub_root)
-            return RouteDecision("company", "egzakta", eff_principal, "my_work", sub_proj, "egzakta_meta_repo", origin)
-
-    origin = _read_git_origin(resolved)
-    m = _EGZAKTA_REMOTE_RE.search(origin)
-    if m:
-        repo_name = m.group(1)
-        return RouteDecision("company", "egzakta", eff_principal, "my_work", repo_name, "git_remote_egzakta_ailab", origin)
-
-    work_folders, _ = _load_user_overrides()
-    for wf in work_folders:
-        if wf and low_path.startswith(wf):
-            return RouteDecision("company", "egzakta", eff_principal, "my_work", folder_name, "user_work_folder", origin)
-
-    return RouteDecision("local", "local", eff_principal, "personal", folder_name, "default_local", origin)
+            fd = os.open(str(path) + suffix, flags if suffix else flags | os.O_CREAT, 0o600)
+        except FileNotFoundError:
+            if suffix:
+                continue
+            raise
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1):
+                raise PermissionError("Unsafe outbox file")
+            if stat.S_IMODE(info.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
 
 
 class OutboxDB:
     """Durable SQLite outbox + circuit breaker state under ``~/.gluomem/outbox.sqlite``."""
 
     def __init__(self, db_path: Path | None = None) -> None:
-        root = home_gluomem_dir()
-        root.mkdir(parents=True, exist_ok=True)
-        self.path = db_path or (root / "outbox.sqlite")
+        self.path = db_path or (home_gluomem_dir() / "outbox.sqlite")
+        _prepare_outbox(self.path)
         self._conn = sqlite3.connect(str(self.path), timeout=2.0)
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS pending_events ("

@@ -7,6 +7,7 @@ import argparse
 from dataclasses import asdict
 import json
 import os
+import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -16,6 +17,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from routing import (  # noqa: E402
     OutboxDB,
+    disabled,
+    endpoint,
+    open_request,
     RouteDecision,
     is_chatter_only,
     is_subagent_or_guardian,
@@ -23,16 +27,6 @@ from routing import (  # noqa: E402
     scrub_secrets,
     stable_event_id,
 )
-
-
-def _endpoint_for(target: str) -> tuple[str, str]:
-    if target == "company":
-        url = os.environ.get("GLUOMEM_COMPANY_URL", "http://127.0.0.1:8765").rstrip("/")
-        key = os.environ.get("GLUOMEM_COMPANY_KEY", os.environ.get("GLUOMEM_SERVICE_KEY", "gluomem-local-dev-key-32-chars-min!!"))
-        return url, key
-    url = os.environ.get("GLUOMEM_LOCAL_URL", "http://127.0.0.1:8766").rstrip("/")
-    key = os.environ.get("GLUOMEM_LOCAL_KEY", os.environ.get("GLUOMEM_SERVICE_KEY", "gluomem-local-dev-key-32-chars-min!!"))
-    return url, key
 
 
 def _post_json(url: str, key: str, route: RouteDecision, body: dict[str, Any], *, timeout_s: float = 0.22) -> dict[str, Any]:
@@ -48,17 +42,25 @@ def _post_json(url: str, key: str, route: RouteDecision, body: dict[str, Any], *
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    with open_request(req, timeout=timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def flush_outbox(outbox: OutboxDB, *, target: str | None = None, limit: int = 20) -> int:
+    if disabled() or target not in (None, "local"):
+        return 0
     flushed = 0
-    for item in outbox.list_pending(target=target, limit=limit):
+    for item in outbox.list_pending(target="local", limit=limit):
         t = item["target"]
         if outbox.is_circuit_open(t):
             continue
-        base, key = _endpoint_for(t)
+        if (item["tenant_id"] != "local" or item["namespace"] != "personal"
+                or item["principal_id"] != resolve_route(".").principal_id):
+            continue
+        try:
+            base, key = endpoint(t)
+        except ValueError:
+            break
         route = RouteDecision(t, item["tenant_id"], item["principal_id"], item["namespace"], item["project"], "outbox")
         try:
             _post_json(f"{base}/v1/events", key, route, json.loads(item["payload_json"]), timeout_s=2.0)
@@ -72,6 +74,12 @@ def flush_outbox(outbox: OutboxDB, *, target: str | None = None, limit: int = 20
 
 
 def run_hook(mode: str, host: str, payload: dict[str, Any], *, flush_now: bool = False) -> dict[str, Any]:
+    if disabled() or payload.get("private") or payload.get("private_mode"):
+        return {"continue": True}
+    if mode == "prompt-recall" and os.getenv("GLUOMEM_PROMPT_RECALL") != "1":
+        return {"continue": True}
+    if mode == "stop-capture" and os.getenv("GLUOMEM_CAPTURE") != "1":
+        return {"continue": True}
     cwd = str(payload.get("cwd") or payload.get("workspace") or os.getcwd())
     route = resolve_route(cwd)
     event_map = {"session-start": "SessionStart", "prompt-recall": "UserPromptSubmit", "stop-capture": "Stop"}
@@ -94,12 +102,12 @@ def run_hook(mode: str, host: str, payload: dict[str, Any], *, flush_now: bool =
         try:
             if outbox.is_circuit_open(route.target):
                 return {"continue": True}
-            base, key = _endpoint_for(route.target)
+            base, key = endpoint(route.target)
             res = _post_json(
                 f"{base}/v1/memories:recall",
                 key,
                 route,
-                {"query": query, "k": 4, "profile": "balanced"},
+                {"query": scrub_secrets(query)[0], "k": 4, "profile": "balanced"},
                 timeout_s=0.19,
             )
             outbox.record_success(route.target)
@@ -128,13 +136,10 @@ def run_hook(mode: str, host: str, payload: dict[str, Any], *, flush_now: bool =
     if is_subagent_or_guardian(tpath, payload):
         return {"continue": True, "ingested": False, "reason": "subagent_or_guardian_skipped"}
 
-    raw_text = str(
-        payload.get("last_assistant_message")
-        or payload.get("content")
-        or payload.get("assistant_message")
-        or payload.get("prompt")
-        or ""
-    ).strip()
+    message = payload.get("last_assistant_message") or payload.get("assistant_message")
+    if not isinstance(message, str) or not message.strip():
+        return {"continue": True, "ingested": False, "reason": "no_assistant_message"}
+    raw_text = message.strip()
     scrubbed, redacted_kinds = scrub_secrets(raw_text)
     if is_chatter_only(scrubbed):
         return {"continue": True, "ingested": False, "reason": "chatter_only"}
@@ -144,7 +149,7 @@ def run_hook(mode: str, host: str, payload: dict[str, Any], *, flush_now: bool =
     event_payload = {
         "event_id": event_id,
         "revision": 1,
-        "source_type": "chat_turn",
+        "source_type": "tool_output",
         "source_ref": f"repo:{route.project}:{host}",
         "content": scrubbed[:12000],
         "require_review": True,
@@ -175,6 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--flush-now", action="store_true")
     args = parser.parse_args(argv)
 
+    if disabled():
+        print(json.dumps({"flushed": 0} if args.mode == "flush" else {"continue": True}))
+        return 0
     if args.mode == "flush":
         outbox = OutboxDB()
         try:
@@ -191,7 +199,10 @@ def main(argv: list[str] | None = None) -> int:
             payload = {}
     except ValueError:
         payload = {}
-    out = run_hook(args.mode, args.host, payload, flush_now=args.flush_now)
+    try:
+        out = run_hook(args.mode, args.host, payload, flush_now=args.flush_now)
+    except (OSError, sqlite3.Error):
+        out = {"continue": True, "ingested": False, "reason": "outbox_unavailable"}
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

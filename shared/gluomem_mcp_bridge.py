@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Pure-stdlib Dual-Target JSON-RPC 2.0 stdio MCP server for Claude Code, Codex, and Antigravity."""
+"""Pure-stdlib Local-first JSON-RPC 2.0 stdio MCP server for Claude Code, Codex, and Antigravity."""
 
 from __future__ import annotations
 
 import json
 import os
 import sys
-import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -16,6 +14,9 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from routing import (  # noqa: E402
     OutboxDB,
+    disabled,
+    endpoint,
+    open_request,
     RouteDecision,
     resolve_route,
     scrub_secrets,
@@ -28,8 +29,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "memory_recall",
         "description": (
-            "Search persistent memory. Specify target='company' (Egzakta shared/.11), "
-            "'local' (non-work/games), 'both', or 'auto' (routed by current git repo)."
+            "Search local memory. Use company only for an explicit user request "
+            "with a separately enabled company connection. Never send personal data."
         ),
         "inputSchema": {
             "type": "object",
@@ -39,20 +40,20 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "Search query."},
                 "target": {
                     "type": "string",
-                    "enum": ["auto", "company", "local", "both"],
+                    "enum": ["auto", "local", "company"],
                     "default": "auto",
                 },
                 "k": {"type": "integer", "minimum": 1, "maximum": 30, "default": 8},
                 "include_sources": {"type": "boolean", "default": False},
-                "cwd": {"type": "string", "description": "Optional workspace path for repo auto-routing."},
+                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."},
             },
         },
     },
     {
         "name": "memory_remember",
         "description": (
-            "Save a concise verified decision, preference, or fact to memory. "
-            "Secrets are automatically redacted before transmission."
+            "Propose a verified fact for local review only when requested. "
+            "Omit secrets."
         ),
         "inputSchema": {
             "type": "object",
@@ -62,38 +63,26 @@ TOOLS: list[dict[str, Any]] = [
                 "content": {"type": "string"},
                 "kind": {
                     "type": "string",
-                    "enum": ["fact", "preference", "decision", "procedure", "episode", "profile"],
+                    "enum": ["fact", "preference", "decision", "episode", "profile"],
                     "default": "decision",
                 },
-                "target": {"type": "string", "enum": ["auto", "company", "local"], "default": "auto"},
-                "cwd": {"type": "string", "description": "Optional workspace path for repo auto-routing."},
+                "target": {"type": "string", "enum": ["auto", "local"], "default": "auto"},
+                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."},
             },
         },
     },
     {
         "name": "memory_status",
-        "description": "Inspect active route (company vs local), outbox backlog, and server reachability.",
+        "description": "Inspect local route, outbox backlog and local server reachability.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "properties": {
-                "cwd": {"type": "string", "description": "Optional workspace path for repo auto-routing."}
+                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."}
             },
         },
     },
 ]
-
-
-def _endpoint(target: str) -> tuple[str, str]:
-    if target == "company":
-        return (
-            os.environ.get("GLUOMEM_COMPANY_URL", "http://127.0.0.1:8765").rstrip("/"),
-            os.environ.get("GLUOMEM_COMPANY_KEY", os.environ.get("GLUOMEM_SERVICE_KEY", "gluomem-local-dev-key-32-chars-min!!")),
-        )
-    return (
-        os.environ.get("GLUOMEM_LOCAL_URL", "http://127.0.0.1:8766").rstrip("/"),
-        os.environ.get("GLUOMEM_LOCAL_KEY", os.environ.get("GLUOMEM_SERVICE_KEY", "gluomem-local-dev-key-32-chars-min!!")),
-    )
 
 
 def _http_json(method: str, url: str, key: str, route: RouteDecision, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -108,7 +97,7 @@ def _http_json(method: str, url: str, key: str, route: RouteDecision, body: dict
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=4.0) as resp:
+    with open_request(req, timeout=4.0) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -122,26 +111,11 @@ def _route_for(target: str, explicit_cwd: str | None = None) -> RouteDecision:
     return auto
 
 
-def _recall_one(target: str, query: str, k: int, include_sources: bool, cwd: str | None = None) -> list[dict[str, Any]]:
-    route = _route_for(target, cwd)
-    base, key = _endpoint(target)
+def _recall_one(route: RouteDecision, query: str, k: int, include_sources: bool) -> list[dict[str, Any]]:
+    target = route.target
+    base, key = endpoint(target)
     payload: dict[str, Any] = {"query": query, "k": k, "profile": "balanced", "include_sources": include_sources}
-    if target == "company":
-        proj_low = route.project.lower()
-        extras: list[dict[str, str]] = [
-            {"tenant_id": "egzakta", "principal_id": route.principal_id, "namespace": "egzakta"}
-        ]
-        if "sparkle" in proj_low:
-            extras.append({"tenant_id": "egzakta", "principal_id": route.principal_id, "namespace": "team:sparkle"})
-        elif "kvark" in proj_low:
-            extras.append({"tenant_id": "egzakta", "principal_id": route.principal_id, "namespace": "team:kvark"})
-        elif "gluomem" in proj_low:
-            extras.append({"tenant_id": "egzakta", "principal_id": route.principal_id, "namespace": "team:gluomem"})
-        payload["extra_scopes"] = extras
-    try:
-        res = _http_json("POST", f"{base}/v1/memories:recall", key, route, payload)
-    except (OSError, urllib.error.URLError, ValueError):
-        return []
+    res = _http_json("POST", f"{base}/v1/memories:recall", key, route, payload)
     hits = res.get("hits") or []
     out = []
     for h in hits:
@@ -150,6 +124,8 @@ def _recall_one(target: str, query: str, k: int, include_sources: bool, cwd: str
 
 
 def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    if disabled():
+        raise ValueError("Memory disabled")
     explicit_cwd = str(args.get("cwd") or "").strip() or None
     if name == "memory_status":
         route = _route_for("auto", explicit_cwd)
@@ -157,42 +133,34 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         pending = outbox.pending_counts()
         outbox.close()
         status: dict[str, Any] = {"active_route": asdict(route), "outbox_pending": pending, "servers": {}}
-        for t in ("company", "local"):
-            base, key = _endpoint(t)
-            r = _route_for(t, explicit_cwd)
-            try:
-                res = _http_json("GET", f"{base}/v1/inspect/scopes", key, r)
-                status["servers"][t] = {"reachable": True, "url": base, "scopes": len(res.get("scopes") or [])}
-            except Exception as exc:
-                status["servers"][t] = {"reachable": False, "url": base, "error": str(exc)}
+        try:
+            base, key = endpoint("local")
+            res = _http_json("GET", f"{base}/v1/auth/status", key, route)
+            status["servers"]["local"] = {"reachable": True, "scopes": len(res.get("spaces") or [])}
+        except (OSError, ValueError):
+            status["servers"]["local"] = {"reachable": False}
         return status
 
     if name == "memory_recall":
-        query = str(args.get("query") or "").strip()
-        req_target = str(args.get("target") or "auto")
-        k = int(args.get("k") or 8)
-        inc = bool(args.get("include_sources", False))
-        auto_route = _route_for("auto", explicit_cwd)
-        targets = ["company", "local"] if req_target == "both" else ([auto_route.target] if req_target == "auto" else [req_target])
-        if len(targets) == 1:
-            hits = _recall_one(targets[0], query, k, inc, explicit_cwd)
-        else:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futs = [pool.submit(_recall_one, t, query, k, inc, explicit_cwd) for t in targets]
-                merged: list[dict[str, Any]] = []
-                for fut in futs:
-                    merged.extend(fut.result())
-            merged.sort(key=lambda h: float(h.get("final", 0.0)), reverse=True)
-            hits = merged[:k]
-        return {"target": req_target, "resolved_route": auto_route.target, "hits": hits}
+        query = scrub_secrets(str(args.get("query") or "").strip())[0]
+        target = args.get("target", "auto")
+        if target not in ("local", "auto", "company"):
+            raise ValueError("Select one permitted memory target")
+        route = _route_for(target, explicit_cwd)
+        hits = _recall_one(route, query, int(args.get("k") or 8), bool(args.get("include_sources", False)))
+        return {"target": target, "resolved_route": route.target, "hits": hits}
 
     if name == "memory_remember":
         raw = str(args.get("content") or "").strip()
         cleaned, redacted = scrub_secrets(raw)
         kind = str(args.get("kind") or "decision")
+        if kind not in ("fact", "preference", "decision", "episode", "profile") or not cleaned:
+            raise ValueError("Unsupported proposal")
         req_target = str(args.get("target") or "auto")
-        route = _route_for("auto" if req_target == "auto" else req_target, explicit_cwd)
-        base, key = _endpoint(route.target)
+        if req_target not in ("auto", "local"):
+            raise ValueError("Publication requires owner review outside this bridge")
+        route = _route_for(req_target, explicit_cwd)
+        base, key = endpoint(route.target)
         event_id = stable_event_id("mcp", route.project, cleaned)
         res = _http_json(
             "POST",
@@ -202,14 +170,29 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             {
                 "event_id": event_id,
                 "revision": 1,
-                "source_type": "explicit_memory",
+                "source_type": "tool_output",
                 "source_ref": f"repo:{route.project}:mcp",
                 "content": cleaned,
                 "kind": kind,
-                "require_review": False,
+                "require_review": True,
+                "async_mode": True,
             },
         )
-        return {"target": route.target, "project": route.project, "redacted_kinds": redacted, "event_id": res.get("event_id")}
+        if (
+            res.get("dedup_key") != f"{event_id}:1"
+            or res.get("job_type") != "ingest_event"
+            or res.get("status") not in ("queued", "leased", "succeeded")
+            or res.get("scope") != {
+                "tenant_id": route.tenant_id,
+                "principal_id": route.principal_id,
+                "namespace": route.namespace,
+            }
+        ):
+            raise ValueError("No matching proposal receipt")
+        return {
+            "target": route.target, "project": route.project, "redacted_kinds": redacted,
+            "event_id": event_id, "queued_for_review": True,
+        }
 
     raise ValueError(f"Unknown tool: {name}")
 
@@ -228,14 +211,14 @@ def dispatch_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
         }
         return {"jsonrpc": "2.0", "id": mid, "result": result}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": [] if disabled() else TOOLS}}
     if method == "tools/call":
         try:
             res = call_tool(str(params.get("name")), dict(params.get("arguments") or {}))
             text = json.dumps(res, ensure_ascii=False)
             return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
-        except Exception as exc:
-            return {"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]}}
+        except Exception:
+            return {"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": "Memory unavailable. Check the target and connection."}]}}
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 

@@ -1,5 +1,5 @@
 {
   "name": "gluomem-antigravity",
   "version": "0.2.0",
-  "description": "Dual-target GluoMem memory for Egzakta work and local projects in Antigravity"
+  "description": "Local-first GluoMem memory in Antigravity"
 }

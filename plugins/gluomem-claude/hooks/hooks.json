@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/pavluhin/Documents/Projects/Work/egzakta/gluomem-plugins/shared/gluomem_hook.py session-start --host claude-code",
+            "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py session-start --host claude-code",
             "timeout": 1
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/pavluhin/Documents/Projects/Work/egzakta/gluomem-plugins/shared/gluomem_hook.py prompt-recall --host claude-code",
+            "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py prompt-recall --host claude-code",
             "timeout": 1
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/pavluhin/Documents/Projects/Work/egzakta/gluomem-plugins/shared/gluomem_hook.py stop-capture --host claude-code",
+            "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py stop-capture --host claude-code",
             "timeout": 1
           }
         ]

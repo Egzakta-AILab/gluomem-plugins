@@ -3,7 +3,7 @@
     "gluomem": {
       "command": "python3",
       "args": [
-        "/Users/pavluhin/Documents/Projects/Work/egzakta/gluomem-plugins/shared/gluomem_mcp_bridge.py"
+        "/ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_mcp_bridge.py"
       ]
     }
   }
