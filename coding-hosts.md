@@ -238,9 +238,7 @@ python3 -B /path/to/hosts/shared/managed_setup.py create \
   --destination 'https://models.example/v1#approved-model'
 ```
 
-Choose `opencode` for OpenCode. To opt into the DeepSeek V4.1 Flash 1214
-pilot, replace the `--destination` option and its value with `--pilot`. That
-selects `https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214`.
+Choose `opencode` for OpenCode.
 Type the exact question at the hidden prompt. Review the question, branch,
 host, KVARK origin and model destination, then enter the fresh code to save.
 Use a private terminal without recording or retained scrollback since the
@@ -261,9 +259,7 @@ question. The provider must return the same model ID and a single finished
 answer.
 
 Use the same destination as the saved policy in the `--destination` argument.
-If you selected `--pilot` during setup, pass
-`https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214` here. Use the
-installed executable named `pi` or `opencode` that matches the policy.
+Use the installed executable named `pi` or `opencode` that matches the policy.
 
 ```sh
 python3 -B shared/managed_ask.py \
@@ -278,8 +274,7 @@ and note. Type the fresh code shown, a space, then an exact excerpt to send
 only that text with the question. To approve the full note, type the code,
 a space, then `/all`. Input is hidden. Press Enter to cancel. A missing,
 incorrect or reused code stops the request before the model sees the note.
-OpenRouter requests use low reasoning effort. Other endpoints receive
-standard non-streaming Chat Completions requests.
+Requests use standard non-streaming Chat Completions payloads.
 
 For a search, KVARK receives the question before review. The dispatcher retrieves
 the note once through the device preview endpoint and holds the corresponding

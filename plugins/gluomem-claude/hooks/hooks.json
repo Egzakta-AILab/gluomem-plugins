@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py session-start --host claude-code",
+            "command": "gluomem-bridge hook session-start --host claude",
             "timeout": 1
           }
         ]
@@ -16,7 +16,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py prompt-recall --host claude-code",
+            "command": "gluomem-bridge hook prompt-recall --host claude",
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "gluomem-bridge hook pre-compact --host claude",
             "timeout": 1
           }
         ]
@@ -27,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py stop-capture --host claude-code",
+            "command": "gluomem-bridge hook stop-capture --host claude",
             "timeout": 1
           }
         ]

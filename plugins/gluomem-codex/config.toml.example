@@ -1,0 +1,5 @@
+# Optional snippet for ~/.codex/config.toml (merge manually; do not overwrite existing tables).
+
+[mcp_servers.gluomem]
+command = "gluomem-bridge"
+args = ["mcp", "--host", "codex"]

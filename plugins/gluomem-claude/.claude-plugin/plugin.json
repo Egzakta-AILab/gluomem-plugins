@@ -1,5 +1,5 @@
 {
   "name": "gluomem-claude",
-  "version": "0.2.0",
-  "description": "Local-first GluoMem memory in Claude Code"
+  "version": "1.0.0",
+  "description": "Portable GluoMem memory plugin for Claude Code via gluomem-bridge"
 }

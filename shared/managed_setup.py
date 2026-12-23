@@ -19,8 +19,6 @@ from kvark_managed import (
 from native_session import HOST_VERSIONS
 from managed_dispatch import destination
 
-PILOT = "https://openrouter.ai/api/v1#deepseek/deepseek-v4.1-flash-1214"
-
 
 def display(text: str) -> str:
     """Keep readable Unicode while escaping terminal controls and invisible markers."""
@@ -280,16 +278,18 @@ def main() -> int:
     create.add_argument("--policy", required=True, type=Path)
     create.add_argument("--harness", required=True, choices=HOST_VERSIONS)
     create.add_argument("--origin", required=True)
-    target = create.add_mutually_exclusive_group(required=True)
-    target.add_argument("--pilot", action="store_true", help="Select OpenRouter DeepSeek V4.1 Flash 1214")
-    target.add_argument("--destination", help="Approved HTTPS model base URL followed by #model")
+    create.add_argument(
+        "--destination",
+        required=True,
+        help="Approved HTTPS model base URL followed by #model",
+    )
     pause = commands.add_parser("pause", allow_abbrev=False)
     pause.add_argument("--policy", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "pause":
             return _pause(args.policy)
-        return create_policy(args.policy, args.harness, args.origin, PILOT if args.pilot else args.destination)
+        return create_policy(args.policy, args.harness, args.origin, args.destination)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.SubprocessError,
             getpass.GetPassWarning, EOFError, KeyboardInterrupt):
         print(

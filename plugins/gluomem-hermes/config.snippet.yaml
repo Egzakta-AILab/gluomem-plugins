@@ -1,0 +1,8 @@
+# Merge manually into $HERMES_HOME/config.yaml while no Hermes session is active.
+mcp_servers:
+  gluomem:
+    command: gluomem-bridge
+    args:
+      - mcp
+      - --host
+      - hermes

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "gluomem": {
+      "command": "gluomem-bridge",
+      "args": ["mcp", "--host", "pi"],
+      "exposure": "direct"
+    }
+  }
+}

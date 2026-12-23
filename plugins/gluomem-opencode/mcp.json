@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "gluomem": {
+      "type": "local",
+      "command": ["gluomem-bridge", "mcp", "--host", "opencode"],
+      "enabled": true
+    }
+  }
+}

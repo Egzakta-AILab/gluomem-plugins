@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gluomem": {
+      "command": "gluomem-bridge",
+      "args": ["mcp", "--host", "openclaw"]
+    }
+  }
+}

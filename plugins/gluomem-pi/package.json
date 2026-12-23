@@ -1,0 +1,9 @@
+{
+  "name": "gluomem-pi",
+  "version": "1.0.0",
+  "description": "Portable GluoMem Pi extension and MCP manifest via gluomem-bridge",
+  "private": true,
+  "pi": {
+    "extensions": ["./src/gluomem.ts"]
+  }
+}

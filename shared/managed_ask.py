@@ -34,17 +34,26 @@ def evidence_messages(question: str, content: str) -> list[dict[str, str]]:
     ]
 
 
-def ask_provider(target: str, question: str, content: str, key: str) -> str:
+def ask_provider(
+    target: str,
+    question: str,
+    content: str,
+    key: str,
+    *,
+    reasoning_effort: str | None = None,
+) -> str:
     """Single non-streaming request, without redirects or automatic retries."""
     base, model = destination(target)
-    payload = {
+    payload: dict[str, object] = {
         "model": model,
         "messages": evidence_messages(question, content),
         "max_tokens": 640,
         "stream": False,
     }
-    if base == "https://openrouter.ai/api/v1":
-        payload["reasoning"] = {"effort": "low"}
+    if reasoning_effort is not None:
+        if reasoning_effort not in ("low", "medium", "high"):
+            raise Withheld("Unsupported reasoning effort")
+        payload["reasoning"] = {"effort": reasoning_effort}
     request = urllib.request.Request(
         base + "/chat/completions",
         data=json.dumps(payload).encode(),

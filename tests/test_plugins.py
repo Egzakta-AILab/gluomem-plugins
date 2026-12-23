@@ -50,15 +50,15 @@ def isolated(tmp_path, monkeypatch):
 
 
 def test_path_remote_and_stale_overrides_never_authorize_sharing(tmp_path):
-    repo = tmp_path / "egzakta" / "kvark-sparkle"
+    repo = tmp_path / "org" / "project-alpha"
     (repo / ".git").mkdir(parents=True)
     (repo / ".git" / "config").write_text(
-        '[remote "origin"]\nurl = https://token@github.com/Egzakta-AILab/KVARK.git\n'
+        '[remote "origin"]\nurl = https://token@github.com/example-org/project-alpha.git\n'
     )
     home = tmp_path / ".gluomem"
     home.mkdir()
     (home / "config.toml").write_text(f'[routing]\nwork_folders = ["{tmp_path.as_posix()}"]')
-    for path in (repo, r"C:\dev\egzakta\KVARK", tmp_path / "other"):
+    for path in (repo, r"C:\dev\org\project-beta", tmp_path / "other"):
         route = resolve_route(path)
         assert (route.target, route.tenant_id, route.namespace) == ("local", "local", "personal")
         assert "token" not in str(route)
@@ -72,9 +72,10 @@ def test_explicit_company_read_only(monkeypatch):
 
     monkeypatch.setattr("gluomem_mcp_bridge._http_json", request)
     monkeypatch.setenv("GLUOMEM_SERVICE_KEY", "ignored")
-    args = {"query": "Who reviews this?", "target": "company", "cwd": "egzakta/KVARK"}
+    args = {"query": "Who reviews this?", "target": "company", "cwd": "org/project-beta"}
     for name, value in (("ALLOW_COMPANY", "1"), ("COMPANY_URL", "https://example.invalid"),
-                        ("COMPANY_KEY", "dedicated")):
+                        ("COMPANY_KEY", "dedicated"), ("COMPANY_TENANT", "acme"),
+                        ("COMPANY_NAMESPACE", "shared_work")):
         with pytest.raises(ValueError):
             call_tool("memory_recall", args)
         monkeypatch.setenv("GLUOMEM_" + name, value)
@@ -91,10 +92,32 @@ def test_explicit_company_read_only(monkeypatch):
     assert not calls
     assert call_tool("memory_recall", args)["resolved_route"] == "company"
     assert len(calls) == 1 and calls[0][2] == "dedicated"
+    assert calls[0][3].tenant_id == "acme"
+    assert calls[0][3].namespace == "shared_work"
     assert "extra_scopes" not in calls[0][4]
 
 
+def test_memory_propose_share_never_auto_publishes(tmp_path):
+    res = call_tool(
+        "memory_propose_share",
+        {"reference": "ref-123", "target_workspace": "ws-shared", "rationale": "Team decision"},
+    )
+    assert res["published"] is False
+    assert res["queued_for_steward_review"] is True
+    outbox = OutboxDB()
+    try:
+        rows = outbox.list_pending()
+        assert len(rows) == 1
+        payload = json.loads(rows[0]["payload_json"])
+        assert payload["kind"] == "share_proposal"
+        assert payload["auto_publish"] is False
+        assert payload["require_review"] is True
+    finally:
+        outbox.close()
+
+
 def test_no_success_for_missing_receipt(monkeypatch):
+    monkeypatch.setenv("GLUOMEM_LOCAL_URL", "http://127.0.0.1:18080")
     monkeypatch.setenv("GLUOMEM_LOCAL_KEY", "local")
     monkeypatch.setattr("gluomem_mcp_bridge._http_json", lambda *args: {"status": "queued"})
     with pytest.raises(ValueError, match="receipt"):
@@ -114,7 +137,7 @@ def test_pause_stops_hooks_mcp_and_flush(tmp_path, monkeypatch):
     payload["last_assistant_message"] = "Review the assistant's changes."
     assert run_hook("stop-capture", "generic", payload)["queued"]
     outbox = OutboxDB()
-    outbox.enqueue(event_id="old", route=RouteDecision("company", "egzakta", "user", "my_work", "A", "old"), payload_json="{}")
+    outbox.enqueue(event_id="old", route=RouteDecision("company", "acme", "user", "shared_work", "A", "old"), payload_json="{}")
     assert flush_outbox(outbox, target="company") == 0
     (home / "disabled").touch()
     for mode in ("stop-capture", "session-start", "prompt-recall"):
@@ -261,7 +284,7 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
     gluomem_home = tmp_path / ".gluomem"
     monkeypatch.setenv("GLUOMEM_HOME", str(gluomem_home))
 
-    work_dir = tmp_path / "egzakta" / "KVARK"
+    work_dir = tmp_path / "org" / "project-beta"
     game_dir = tmp_path / "Games" / "BlazeRunner"
     work_dir.mkdir(parents=True)
     game_dir.mkdir(parents=True)
@@ -364,7 +387,14 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
         by_id = {r["id"]: r for r in replies}
         assert set(by_id.keys()) == {1, 2, 3, 4, 5, 6}
         assert by_id[1]["result"]["serverInfo"]["name"] == "gluomem-bridge"
-        assert {t["name"] for t in by_id[2]["result"]["tools"]} == {"memory_recall", "memory_remember", "memory_status"}
+        assert {t["name"] for t in by_id[2]["result"]["tools"]} == {
+            "memory_status",
+            "memory_workspaces",
+            "memory_recall",
+            "memory_remember",
+            "memory_update",
+            "memory_propose_share",
+        }
         status_payload = json.loads(by_id[3]["result"]["content"][0]["text"])
         assert status_payload["active_route"]["target"] == "local"
         assert status_payload["servers"] == {"local": {"reachable": True, "scopes": 1}}
@@ -407,9 +437,9 @@ def test_all_three_plugin_bundles_valid() -> None:
     # Claude Code bundle
     claude_dir = PLUGINS_ROOT / "plugins" / "gluomem-claude"
     assert json.loads((claude_dir / ".claude-plugin" / "plugin.json").read_text())["name"] == "gluomem-claude"
-    assert json.loads((claude_dir / ".mcp.json").read_text())["mcpServers"]["gluomem"]["command"]
+    assert json.loads((claude_dir / ".mcp.json").read_text())["mcpServers"]["gluomem"]["command"] == "gluomem-bridge"
     claude_hooks = json.loads((claude_dir / "hooks" / "hooks.json").read_text())
-    assert set(claude_hooks["hooks"].keys()) == {"SessionStart", "UserPromptSubmit", "Stop"}
+    assert set(claude_hooks["hooks"].keys()) == {"SessionStart", "UserPromptSubmit", "PreCompact", "Stop"}
     assert (claude_dir / "skills" / "gluomem" / "SKILL.md").is_file()
     for cmd in ("remember.md", "memory-status.md", "memory-open.md"):
         assert (claude_dir / "commands" / cmd).is_file()
@@ -417,7 +447,7 @@ def test_all_three_plugin_bundles_valid() -> None:
     # Codex bundle
     codex_dir = PLUGINS_ROOT / "plugins" / "gluomem-codex"
     assert json.loads((codex_dir / ".codex-plugin" / "plugin.json").read_text())["name"] == "gluomem-codex"
-    assert json.loads((codex_dir / ".mcp.json").read_text())["mcpServers"]["gluomem"]["command"]
+    assert json.loads((codex_dir / ".mcp.json").read_text())["mcpServers"]["gluomem"]["command"] == "gluomem-bridge"
     codex_hooks = json.loads((codex_dir / "hooks.json").read_text())
     assert set(codex_hooks.keys()) == {"SessionStart", "UserPromptSubmit", "Stop"}
     assert (codex_dir / "skills" / "gluomem" / "SKILL.md").is_file()
@@ -425,7 +455,7 @@ def test_all_three_plugin_bundles_valid() -> None:
     # Antigravity bundle
     agy_dir = PLUGINS_ROOT / "plugins" / "gluomem-antigravity"
     assert json.loads((agy_dir / "plugin.json").read_text())["name"] == "gluomem-antigravity"
-    assert json.loads((agy_dir / "mcp_config.json").read_text())["mcpServers"]["gluomem"]["command"]
+    assert json.loads((agy_dir / "mcp_config.json").read_text())["mcpServers"]["gluomem"]["command"] == "gluomem-bridge"
     agy_hooks = json.loads((agy_dir / "hooks.json").read_text())
     assert set(agy_hooks["gluomem"].keys()) == {"SessionStart", "Stop"}
     assert "PreInvocation" not in agy_hooks["gluomem"]

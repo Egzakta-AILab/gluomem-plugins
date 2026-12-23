@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py session-start --host antigravity",
+        "command": "gluomem-bridge hook session-start --host antigravity",
         "timeout": 1
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py stop-capture --host antigravity",
+        "command": "gluomem-bridge hook stop-capture --host antigravity",
         "timeout": 1
       }
     ]

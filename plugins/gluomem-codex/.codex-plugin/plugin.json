@@ -1,7 +1,7 @@
 {
   "name": "gluomem-codex",
-  "version": "0.2.0",
-  "description": "Local-first GluoMem memory in Codex",
+  "version": "1.0.0",
+  "description": "Portable GluoMem memory plugin for Codex via gluomem-bridge",
   "hooks": "./hooks.json",
   "mcpServers": "./.mcp.json"
 }

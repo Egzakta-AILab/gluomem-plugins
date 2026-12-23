@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Pure-stdlib Local-first JSON-RPC 2.0 stdio MCP server for Claude Code, Codex, and Antigravity."""
+"""Pure-stdlib fallback JSON-RPC 2.0 stdio MCP server implementing the 6-tool GluoMem contract.
+
+Prefer the native ``gluomem-bridge mcp --host <host>`` binary on PATH for <15ms warm
+daemon routing. This module remains as a zero-hardcode stdlib fallback and test target.
+"""
 
 from __future__ import annotations
 
@@ -14,10 +18,10 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from routing import (  # noqa: E402
     OutboxDB,
+    RouteDecision,
     disabled,
     endpoint,
     open_request,
-    RouteDecision,
     resolve_route,
     scrub_secrets,
     stable_event_id,
@@ -27,10 +31,32 @@ PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "name": "memory_status",
+        "description": "Inspect active workspace route, outbox backlog, and server reachability.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."}
+            },
+        },
+    },
+    {
+        "name": "memory_workspaces",
+        "description": "List memory workspaces available to the current connection.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "cwd": {"type": "string", "description": "Optional workspace path to highlight."}
+            },
+        },
+    },
+    {
         "name": "memory_recall",
         "description": (
             "Search local memory. Use company only for an explicit user request "
-            "with a separately enabled company connection. Never send personal data."
+            "with a separately configured company connection. Never send personal data."
         ),
         "inputSchema": {
             "type": "object",
@@ -72,13 +98,38 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "memory_status",
-        "description": "Inspect local route, outbox backlog and local server reachability.",
+        "name": "memory_update",
+        "description": (
+            "Propose a correction to a previously recalled local memory using an opaque reference "
+            "and expected version. Never silently overwrites."
+        ),
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
+            "required": ["reference", "content"],
             "properties": {
-                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."}
+                "reference": {"type": "string", "description": "Opaque reference returned by memory_recall."},
+                "content": {"type": "string", "description": "Corrected memory text."},
+                "expected_version": {"type": "integer", "minimum": 1},
+                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."},
+            },
+        },
+    },
+    {
+        "name": "memory_propose_share",
+        "description": (
+            "Queue a proposal to share a local memory into a team or shared workspace for "
+            "steward review. Never auto-publishes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["reference", "target_workspace"],
+            "properties": {
+                "reference": {"type": "string", "description": "Opaque reference for the local memory."},
+                "target_workspace": {"type": "string", "description": "Destination workspace identifier."},
+                "rationale": {"type": "string", "description": "Brief reason for proposing the share."},
+                "cwd": {"type": "string", "description": "Optional workspace path for the local project label."},
             },
         },
     },
@@ -105,7 +156,11 @@ def _route_for(target: str, explicit_cwd: str | None = None) -> RouteDecision:
     cwd = (explicit_cwd or "").strip() or os.environ.get("GLUOMEM_CWD") or os.getcwd()
     auto = resolve_route(cwd)
     if target == "company":
-        return RouteDecision("company", "egzakta", auto.principal_id, "my_work", auto.project, "explicit_company")
+        tenant = os.getenv("GLUOMEM_COMPANY_TENANT", "").strip()
+        namespace = os.getenv("GLUOMEM_COMPANY_NAMESPACE", "").strip()
+        if not tenant or not namespace:
+            raise ValueError("Configure GLUOMEM_COMPANY_TENANT and GLUOMEM_COMPANY_NAMESPACE")
+        return RouteDecision("company", tenant, auto.principal_id, namespace, auto.project, "explicit_company")
     if target == "local":
         return RouteDecision("local", "local", auto.principal_id, "personal", auto.project, "explicit_local")
     return auto
@@ -140,6 +195,18 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         except (OSError, ValueError):
             status["servers"]["local"] = {"reachable": False}
         return status
+
+    if name == "memory_workspaces":
+        route = _route_for("auto", explicit_cwd)
+        workspaces: list[dict[str, Any]] = []
+        try:
+            base, key = endpoint("local")
+            res = _http_json("GET", f"{base}/v1/auth/status", key, route)
+            for space in res.get("spaces") or []:
+                workspaces.append({"id": str(space), "target": "local", "tenant_id": route.tenant_id})
+        except (OSError, ValueError):
+            pass
+        return {"active_route": asdict(route), "workspaces": workspaces}
 
     if name == "memory_recall":
         query = scrub_secrets(str(args.get("query") or "").strip())[0]
@@ -194,6 +261,64 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "event_id": event_id, "queued_for_review": True,
         }
 
+    if name == "memory_update":
+        reference = str(args.get("reference") or "").strip()
+        cleaned, redacted = scrub_secrets(str(args.get("content") or "").strip())
+        if not reference or not cleaned:
+            raise ValueError("Reference and corrected content are required")
+        route = _route_for("local", explicit_cwd)
+        base, key = endpoint("local")
+        payload: dict[str, Any] = {
+            "reference": reference,
+            "content": cleaned,
+            "require_review": True,
+        }
+        if args.get("expected_version") is not None:
+            payload["expected_version"] = int(args["expected_version"])
+        res = _http_json("POST", f"{base}/v1/memories:update", key, route, payload)
+        if res.get("status") not in ("queued", "updated", "pending_review"):
+            raise ValueError("Update proposal was not confirmed")
+        return {
+            "target": "local",
+            "reference": reference,
+            "redacted_kinds": redacted,
+            "status": res["status"],
+            "queued_for_review": True,
+        }
+
+    if name == "memory_propose_share":
+        reference = str(args.get("reference") or "").strip()
+        target_workspace = str(args.get("target_workspace") or "").strip()
+        rationale, redacted = scrub_secrets(str(args.get("rationale") or "").strip())
+        if not reference or not target_workspace:
+            raise ValueError("Reference and target_workspace are required")
+        route = _route_for("local", explicit_cwd)
+        event_id = stable_event_id("share", target_workspace, f"{reference}:{rationale}")
+        outbox = OutboxDB()
+        try:
+            outbox.enqueue(
+                event_id=event_id,
+                route=route,
+                payload_json=json.dumps({
+                    "event_id": event_id,
+                    "kind": "share_proposal",
+                    "reference": reference,
+                    "target_workspace": target_workspace,
+                    "rationale": rationale[:1000],
+                    "require_review": True,
+                    "auto_publish": False,
+                }),
+            )
+        finally:
+            outbox.close()
+        return {
+            "proposal_id": event_id,
+            "target_workspace": target_workspace,
+            "redacted_kinds": redacted,
+            "published": False,
+            "queued_for_steward_review": True,
+        }
+
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -207,7 +332,7 @@ def dispatch_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
         result = {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "gluomem-bridge", "version": "0.2.0"},
+            "serverInfo": {"name": "gluomem-bridge", "version": "1.0.0"},
         }
         return {"jsonrpc": "2.0", "id": mid, "result": result}
     if method == "tools/list":

@@ -1,0 +1,5 @@
+{
+  "name": "gluomem-cursor",
+  "version": "1.0.0",
+  "description": "Portable GluoMem memory plugin for Cursor via gluomem-bridge"
+}

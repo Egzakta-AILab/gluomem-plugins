@@ -82,8 +82,16 @@ def run_hook(mode: str, host: str, payload: dict[str, Any], *, flush_now: bool =
         return {"continue": True}
     cwd = str(payload.get("cwd") or payload.get("workspace") or os.getcwd())
     route = resolve_route(cwd)
-    event_map = {"session-start": "SessionStart", "prompt-recall": "UserPromptSubmit", "stop-capture": "Stop"}
+    event_map = {
+        "session-start": "SessionStart",
+        "prompt-recall": "UserPromptSubmit",
+        "stop-capture": "Stop",
+        "pre-compact": "PreCompact",
+    }
     hook_event = event_map[mode]
+
+    if mode == "pre-compact":
+        return {"continue": True}
 
     if mode == "session-start":
         header = route.to_context_header()
@@ -175,8 +183,24 @@ def run_hook(mode: str, host: str, payload: dict[str, Any], *, flush_now: bool =
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GluoMem stdlib hook client")
-    parser.add_argument("mode", choices=["session-start", "prompt-recall", "stop-capture", "flush"])
-    parser.add_argument("--host", choices=["claude-code", "codex", "antigravity", "generic"], default="generic")
+    parser.add_argument("mode", choices=["session-start", "prompt-recall", "stop-capture", "pre-compact", "flush"])
+    parser.add_argument(
+        "--host",
+        choices=[
+            "claude",
+            "claude-code",
+            "codex",
+            "antigravity",
+            "pi",
+            "cursor",
+            "gemini",
+            "opencode",
+            "hermes",
+            "openclaw",
+            "generic",
+        ],
+        default="generic",
+    )
     parser.add_argument("--flush-now", action="store_true")
     args = parser.parse_args(argv)
 

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "gluomem-bridge hook prompt-recall --host cursor"
+      }
+    ],
+    "stop": [
+      {
+        "command": "gluomem-bridge hook stop-capture --host cursor"
+      }
+    ]
+  }
+}

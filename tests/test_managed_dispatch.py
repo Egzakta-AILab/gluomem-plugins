@@ -255,16 +255,12 @@ def test_rejects_ambiguous_destinations(target):
         gateway.destination(target)
 
 
-@pytest.mark.parametrize(
-    "base", ["https://openrouter.ai/api/v1", "https://company.invalid/v1"]
-)
-def test_reasoning_option_scoped_to_openrouter(monkeypatch, base):
+@pytest.mark.parametrize("effort", [None, "low", "medium", "high"])
+def test_reasoning_effort_is_explicit_and_not_vendor_hardcoded(monkeypatch, effort):
     def send(req, timeout):
         body = json.loads(req.data)
         assert body["max_tokens"] == 640 and body["stream"] is False
-        assert body.get("reasoning") == (
-            {"effort": "low"} if base.startswith("https://openrouter.ai/") else None
-        )
+        assert body.get("reasoning") == ({"effort": effort} if effort else None)
         response = io.BytesIO(
             json.dumps(
                 {
@@ -283,7 +279,13 @@ def test_reasoning_option_scoped_to_openrouter(monkeypatch, base):
 
     monkeypatch.setattr(managed_ask, "open_request", send)
     assert (
-        managed_ask.ask_provider(base + "#" + MODEL, QUESTION, EXCERPT, "test")
+        managed_ask.ask_provider(
+            "https://company.invalid/v1#" + MODEL,
+            QUESTION,
+            EXCERPT,
+            "test",
+            reasoning_effort=effort,
+        )
         == "North"
     )
 

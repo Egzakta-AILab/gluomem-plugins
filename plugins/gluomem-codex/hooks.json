@@ -4,7 +4,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py session-start --host codex",
+          "command": "gluomem-bridge hook session-start --host codex",
           "timeout": 1
         }
       ]
@@ -15,7 +15,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py prompt-recall --host codex",
+          "command": "gluomem-bridge hook prompt-recall --host codex",
           "timeout": 1
         }
       ]
@@ -26,7 +26,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "python3 /ABSOLUTE/PATH/TO/gluomem-plugins/shared/gluomem_hook.py stop-capture --host codex",
+          "command": "gluomem-bridge hook stop-capture --host codex",
           "timeout": 1
         }
       ]

@@ -1,5 +1,5 @@
 {
   "name": "gluomem-antigravity",
-  "version": "0.2.0",
-  "description": "Local-first GluoMem memory in Antigravity"
+  "version": "1.0.0",
+  "description": "Portable GluoMem memory plugin for Antigravity via gluomem-bridge"
 }

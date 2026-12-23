@@ -44,15 +44,18 @@ def create(tmp_path, monkeypatch):
     return run, path, checkout
 
 
+TEST_DESTINATION = "https://models.example/v1#fixture-model"
+
+
 def test_create_and_pause_existing_reader(create, monkeypatch):
     run, path, checkout = create
-    assert run("--pilot") == 0
+    assert run("--destination", TEST_DESTINATION) == 0
     raw = path.read_bytes()
     policy = json.loads(raw)
     assert policy == {
         "enabled": True, "checkout": str(checkout), "branch": "main",
         "origin": "https://kvark.example", "harness": "pi", "agent": "primary",
-        "model_destination": setup.PILOT, "question": "Which delivery window was approved?",
+        "model_destination": TEST_DESTINATION, "question": "Which delivery window was approved?",
     }
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert run("--destination", "https://models.example/v1#other") == 1
@@ -60,7 +63,7 @@ def test_create_and_pause_existing_reader(create, monkeypatch):
     token = path.parent / "device"
     token.write_text("kvark_mem_" + "a" * 43)
     token.chmod(0o600)
-    context = managed.HostContext(checkout, "session", "pi", "primary", setup.PILOT, False)
+    context = managed.HostContext(checkout, "session", "pi", "primary", TEST_DESTINATION, False)
     reader = managed.ManagedReader(path, token, lambda: context, reviewed=True)
     assert reader.current()
     monkeypatch.setattr(sys, "argv", ["managed_setup.py", "pause", "--policy", str(path)])
@@ -71,17 +74,17 @@ def test_create_and_pause_existing_reader(create, monkeypatch):
 
 def test_cancel_and_reject_redirects(create):
     run, path, checkout = create
-    assert run("--pilot", response="enable") == 1
+    assert run("--destination", TEST_DESTINATION, response="enable") == 1
     assert not list(path.parent.iterdir())
     assert run("--destination", "https://user@models.example/v1#other") == 1
     inside = checkout / "private"
     inside.mkdir(mode=0o700)
-    assert run("--pilot", policy=inside / "test.json") == 1
+    assert run("--destination", TEST_DESTINATION, policy=inside / "test.json") == 1
     symlink = path.parent / "link"
     symlink.symlink_to(inside)
-    assert run("--pilot", policy=symlink / "test.json") == 1
+    assert run("--destination", TEST_DESTINATION, policy=symlink / "test.json") == 1
     path.symlink_to(inside / "test.json")
-    assert run("--pilot") == 1
+    assert run("--destination", TEST_DESTINATION) == 1
     assert not list(inside.iterdir())
 
 
@@ -105,10 +108,10 @@ def test_checkout_alias_rejected_for_setup_policy_and_device(create, monkeypatch
     private = alias / "private"
     private.mkdir(mode=0o700)
     in_checkout = private / "test.json"
-    assert run("--pilot", policy=in_checkout) == 1
+    assert run("--destination", TEST_DESTINATION, policy=in_checkout) == 1
     assert not in_checkout.exists()
 
-    assert run("--pilot") == 0
+    assert run("--destination", TEST_DESTINATION) == 0
     in_checkout.write_bytes(path.read_bytes())
     in_checkout.chmod(0o600)
     monkeypatch.setattr(sys, "argv", ["managed_setup.py", "pause", "--policy", str(in_checkout)])
@@ -119,7 +122,7 @@ def test_checkout_alias_rejected_for_setup_policy_and_device(create, monkeypatch
     token = private / "device"
     token.write_text("kvark_mem_" + "a" * 43)
     token.chmod(0o600)
-    context = managed.HostContext(checkout, "session", "pi", "primary", setup.PILOT, False)
+    context = managed.HostContext(checkout, "session", "pi", "primary", TEST_DESTINATION, False)
     with pytest.raises(ValueError, match="outside the checkout"):
         managed.ManagedReader(path, token, lambda: context, reviewed=True)
     with pytest.raises(ValueError, match="outside the checkout"):
@@ -213,7 +216,7 @@ def test_bad_pairing_cannot_hide_other_agent_or_leak_values(tmp_path, monkeypatc
         path = folder / f"{host}.json"
         path.touch(mode=0o600)
         path.write_text(json.dumps(dict(origin="https://kvark.example", binary=f"/bin/{host}",
-                                        destination=None if host == "pi" else setup.PILOT,
+                                        destination=None if host == "pi" else TEST_DESTINATION,
                                         token="kvark_mem_" + "a" * 43)))
     monkeypatch.setattr(sys, "argv", ["managed_ask.py", "status"])
     assert ask.main() == 1
@@ -226,7 +229,7 @@ def test_pause_full_size_legacy_pairing(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path.resolve()))
     path = setup._pairing_path("pi")
     path.parent.mkdir(mode=0o700)
-    data = dict(origin="https://kvark.example", binary="/bin/pi", destination=setup.PILOT,
+    data = dict(origin="https://kvark.example", binary="/bin/pi", destination=TEST_DESTINATION,
                 token="kvark_mem_" + "a" * 43)
     data["destination"] += "x" * (16 * 1024 - len(json.dumps(data)))
     path.touch(mode=0o600)

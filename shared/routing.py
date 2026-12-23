@@ -98,9 +98,9 @@ def endpoint(target: str) -> tuple[str, str]:
     if disabled():
         raise ValueError("Memory disabled")
     if target == "local":
-        url = os.getenv("GLUOMEM_LOCAL_URL", "http://127.0.0.1:8766").rstrip("/")
+        url = os.getenv("GLUOMEM_LOCAL_URL", "").rstrip("/")
         if not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", url):
-            raise ValueError("Invalid local endpoint")
+            raise ValueError("Configure GLUOMEM_LOCAL_URL as http://127.0.0.1:PORT")
         key = os.getenv("GLUOMEM_LOCAL_KEY")
     elif target == "company" and os.getenv("GLUOMEM_ALLOW_COMPANY") == "1":
         url = os.getenv("GLUOMEM_COMPANY_URL", "").rstrip("/")
