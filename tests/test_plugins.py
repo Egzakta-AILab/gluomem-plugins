@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import stat
 import subprocess
 import sys
 import threading
@@ -39,80 +41,131 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def test_cross_platform_routing_git_remotes_and_config_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gluomem_home = tmp_path / ".gluomem"
-    monkeypatch.setenv("GLUOMEM_HOME", str(gluomem_home))
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    for var in list(os.environ):
+        if var.startswith("GLUOMEM_"):
+            monkeypatch.delenv(var)
+    monkeypatch.setenv("GLUOMEM_HOME", str(tmp_path / ".gluomem"))
 
-    # 1. Egzakta meta-repo routes to company with child project tag
-    egz_sub = tmp_path / "egzakta" / "kvark-sparkle" / "src"
-    egz_sub.mkdir(parents=True)
-    r_meta = resolve_route(egz_sub, principal="mikhail")
-    assert r_meta.target == "company"
-    assert r_meta.tenant_id == "egzakta"
-    assert r_meta.namespace == "my_work"
-    assert r_meta.project == "kvark-sparkle"
-    assert r_meta.reason == "egzakta_meta_repo"
 
-    # 2. Standalone clone with SSH Egzakta remote -> company
-    ssh_repo = tmp_path / "standalone_ssh" / "nested"
-    (tmp_path / "standalone_ssh" / ".git").mkdir(parents=True)
-    (tmp_path / "standalone_ssh" / ".git" / "config").write_text(
-        '[remote "origin"]\n\turl = git@github.com:Egzakta-AILab/KVARK.git\n',
-        encoding="utf-8",
+def test_path_remote_and_stale_overrides_never_authorize_sharing(tmp_path):
+    repo = tmp_path / "egzakta" / "kvark-sparkle"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text(
+        '[remote "origin"]\nurl = https://token@github.com/Egzakta-AILab/KVARK.git\n'
     )
-    ssh_repo.mkdir(parents=True)
-    r_ssh = resolve_route(ssh_repo, principal="mikhail")
-    assert r_ssh.target == "company"
-    assert r_ssh.project == "KVARK"
-    assert r_ssh.reason == "git_remote_egzakta_ailab"
+    home = tmp_path / ".gluomem"
+    home.mkdir()
+    (home / "config.toml").write_text(f'[routing]\nwork_folders = ["{tmp_path.as_posix()}"]')
+    for path in (repo, r"C:\dev\egzakta\KVARK", tmp_path / "other"):
+        route = resolve_route(path)
+        assert (route.target, route.tenant_id, route.namespace) == ("local", "local", "personal")
+        assert "token" not in str(route)
 
-    # 3. Standalone clone with HTTPS Egzakta remote -> company
-    https_repo = tmp_path / "standalone_https"
-    (https_repo / ".git").mkdir(parents=True)
-    (https_repo / ".git" / "config").write_text(
-        '[remote "origin"]\n\turl = https://github.com/Egzakta-AILab/GluoMem.git\n',
-        encoding="utf-8",
-    )
-    r_https = resolve_route(https_repo, principal="mikhail")
-    assert r_https.target == "company"
-    assert r_https.project == "GluoMem"
 
-    # 4. Non-Egzakta git repo defaults strictly to local
-    personal_repo = tmp_path / "Games" / "BlazeRunner"
-    (personal_repo / ".git").mkdir(parents=True)
-    (personal_repo / ".git" / "config").write_text(
-        '[remote "origin"]\n\turl = git@github.com:pavluhin/BlazeRunner.git\n',
-        encoding="utf-8",
-    )
-    r_game = resolve_route(personal_repo, principal="mikhail")
-    assert r_game.target == "local"
-    assert r_game.tenant_id == "local"
-    assert r_game.namespace == "personal"
+def test_explicit_company_read_only(monkeypatch):
+    calls = []
+    def request(*args):
+        calls.append(args)
+        return {"hits": []}
 
-    # 5. Windows-style path string containing \egzakta\<repo> resolves cleanly too
-    r_win = resolve_route("C:\\Users\\dev\\egzakta\\KVARK\\backend", principal="mikhail")
-    assert r_win.target == "company"
-    assert r_win.project == "KVARK"
+    monkeypatch.setattr("gluomem_mcp_bridge._http_json", request)
+    monkeypatch.setenv("GLUOMEM_SERVICE_KEY", "ignored")
+    args = {"query": "Who reviews this?", "target": "company", "cwd": "egzakta/KVARK"}
+    for name, value in (("ALLOW_COMPANY", "1"), ("COMPANY_URL", "https://example.invalid"),
+                        ("COMPANY_KEY", "dedicated")):
+        with pytest.raises(ValueError):
+            call_tool("memory_recall", args)
+        monkeypatch.setenv("GLUOMEM_" + name, value)
+    with pytest.raises(ValueError):
+        call_tool("memory_recall", dict(args, target="both"))
+    with pytest.raises(ValueError):
+        call_tool("memory_remember", {"content": "do not send", "target": "company"})
+    with pytest.raises(ValueError):
+        call_tool("memory_recall", dict(args, target="auto"))
+    monkeypatch.setenv("GLUOMEM_LOCAL_URL", "https://example.invalid")
+    monkeypatch.setenv("GLUOMEM_LOCAL_KEY", "local")
+    with pytest.raises(ValueError):
+        call_tool("memory_recall", dict(args, target="local"))
+    assert not calls
+    assert call_tool("memory_recall", args)["resolved_route"] == "company"
+    assert len(calls) == 1 and calls[0][2] == "dedicated"
+    assert "extra_scopes" not in calls[0][4]
 
-    # 6. config.toml always_local overrides egzakta/ while work_folders enables extra dir
-    extra_work = tmp_path / "client_work" / "proj_a"
-    extra_work.mkdir(parents=True)
-    denied_sub = tmp_path / "egzakta" / "private_scratch"
-    denied_sub.mkdir(parents=True)
-    gluomem_home.mkdir(parents=True, exist_ok=True)
-    (gluomem_home / "config.toml").write_text(
-        '[routing]\n'
-        f'work_folders = ["{extra_work.as_posix()}"]\n'
-        f'always_local = ["{denied_sub.as_posix()}"]\n',
-        encoding="utf-8",
-    )
-    r_denied = resolve_route(denied_sub, principal="mikhail")
-    assert r_denied.target == "local"
-    assert r_denied.reason == "user_always_local"
 
-    r_extra = resolve_route(extra_work, principal="mikhail")
-    assert r_extra.target == "company"
-    assert r_extra.reason == "user_work_folder"
+def test_no_success_for_missing_receipt(monkeypatch):
+    monkeypatch.setenv("GLUOMEM_LOCAL_KEY", "local")
+    monkeypatch.setattr("gluomem_mcp_bridge._http_json", lambda *args: {"status": "queued"})
+    with pytest.raises(ValueError, match="receipt"):
+        call_tool("memory_remember", {"content": "Proposed local change."})
+
+
+def test_pause_stops_hooks_mcp_and_flush(tmp_path, monkeypatch):
+    home = tmp_path / ".gluomem"
+    payload = {"prompt": "A sufficiently long private prompt."}
+    assert run_hook("stop-capture", "generic", payload) == {"continue": True}
+    assert run_hook("prompt-recall", "generic", payload) == {"continue": True}
+    assert not home.exists()
+    monkeypatch.setenv("GLUOMEM_CAPTURE", "1")
+    monkeypatch.setenv("GLUOMEM_PROMPT_RECALL", "1")
+    monkeypatch.setenv("GLUOMEM_LOCAL_KEY", "fixture")
+    monkeypatch.setattr("gluomem_hook._post_json", lambda *a, **kw: pytest.fail("unexpected post"))
+    payload["last_assistant_message"] = "Review the assistant's changes."
+    assert run_hook("stop-capture", "generic", payload)["queued"]
+    outbox = OutboxDB()
+    outbox.enqueue(event_id="old", route=RouteDecision("company", "egzakta", "user", "my_work", "A", "old"), payload_json="{}")
+    assert flush_outbox(outbox, target="company") == 0
+    (home / "disabled").touch()
+    for mode in ("stop-capture", "session-start", "prompt-recall"):
+        assert run_hook(mode, "generic", payload, flush_now=True) == {"continue": True}
+    assert dispatch_rpc({"id": 1, "method": "tools/list"})["result"]["tools"] == []
+    for name in ("memory_recall", "memory_status", "memory_remember"):
+        with pytest.raises(ValueError, match="disabled"):
+            call_tool(name, {})
+    assert flush_outbox(outbox) == 0
+    assert outbox.pending_counts() == {"local": 1, "company": 1}
+    outbox.close()
+    (home / "disabled").unlink()
+    monkeypatch.setenv("GLUOMEM_DISABLED", "1")
+    assert run_hook("stop-capture", "generic", payload) == {"continue": True}
+
+
+def test_stop_never_captures_prompts_or_untyped_content(tmp_path, monkeypatch):
+    monkeypatch.setenv("GLUOMEM_CAPTURE", "1")
+    payload = {"prompt": "A private user prompt", "content": "Unattributed user data"}
+    for extra in ({}, {"assistant_message": {"nested": "secret"}}, {"last_assistant_message": " "}):
+        assert not run_hook("stop-capture", "generic", {**payload, **extra})["ingested"]
+    assert not (tmp_path / ".gluomem").exists()
+    payload["assistant_message"] = "The project builds successfully."
+    assert run_hook("stop-capture", "generic", payload)["queued"]
+    queue = OutboxDB()
+    try:
+        row, = queue.list_pending()
+        assert json.loads(row["payload_json"])["content"] == payload["assistant_message"]
+    finally:
+        queue.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_outbox_owner_only_migration_and_link_refusal(tmp_path):
+    db = OutboxDB()
+    path = db.path
+    db.enqueue(event_id="one", route=resolve_route("."), payload_json="{}")
+    db.close()
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    path.chmod(0o644)
+    db = OutboxDB()
+    try:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert db.pending_counts() == {"local": 1}
+    finally:
+        db.close()
+    linked = path.parent / "linked.sqlite"
+    linked.symlink_to(path)
+    with pytest.raises(OSError):
+        OutboxDB(linked)
 
 
 def test_all_secret_patterns_subagent_and_chatter_filters() -> None:
@@ -152,25 +205,25 @@ def test_all_secret_patterns_subagent_and_chatter_filters() -> None:
 
 def test_outbox_dedup_circuit_breaker_and_http_drain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GLUOMEM_HOME", str(tmp_path / ".gluomem"))
-    route = RouteDecision("company", "egzakta", "mikhail", "my_work", "KVARK", "test")
+    route = RouteDecision("local", "local", "owner", "personal", "KVARK", "test")
     ob = OutboxDB()
     eid = stable_event_id("claude-code", "s-1", "Verified Postgres pool config.")
     ob.enqueue(event_id=eid, route=route, payload_json=json.dumps({"event_id": eid, "content": "Verified Postgres pool config."}))
     ob.enqueue(event_id=eid, route=route, payload_json=json.dumps({"event_id": eid, "content": "Duplicate"}))
-    assert ob.pending_counts() == {"company": 1}
+    assert ob.pending_counts() == {"local": 1}
 
     # Circuit breaker opens at 3rd failure
-    ob.record_failure("company", threshold=3, cooldown_s=30.0)
-    assert ob.is_circuit_open("company") is False
-    ob.record_failure("company", threshold=3, cooldown_s=30.0)
-    assert ob.is_circuit_open("company") is False
-    ob.record_failure("company", threshold=3, cooldown_s=30.0)
-    assert ob.is_circuit_open("company") is True
+    ob.record_failure("local", threshold=3, cooldown_s=30.0)
+    assert ob.is_circuit_open("local") is False
+    ob.record_failure("local", threshold=3, cooldown_s=30.0)
+    assert ob.is_circuit_open("local") is False
+    ob.record_failure("local", threshold=3, cooldown_s=30.0)
+    assert ob.is_circuit_open("local") is True
 
     # Blocked while open, drains after success reset
-    assert flush_outbox(ob, target="company") == 0
-    ob.record_success("company")
-    assert ob.is_circuit_open("company") is False
+    assert flush_outbox(ob, target="local") == 0
+    ob.record_success("local")
+    assert ob.is_circuit_open("local") is False
 
     received: list[dict[str, Any]] = []
 
@@ -192,8 +245,9 @@ def test_outbox_dedup_circuit_breaker_and_http_drain(tmp_path: Path, monkeypatch
     thr = threading.Thread(target=srv.serve_forever, daemon=True)
     thr.start()
     try:
-        monkeypatch.setenv("GLUOMEM_COMPANY_URL", f"http://127.0.0.1:{port}")
-        assert flush_outbox(ob, target="company") == 1
+        monkeypatch.setenv("GLUOMEM_LOCAL_KEY", "fixture")
+        monkeypatch.setenv("GLUOMEM_LOCAL_URL", f"http://127.0.0.1:{port}")
+        assert flush_outbox(ob, target="local") == 1
         assert ob.pending_counts() == {}
         assert len(received) == 1
         assert received[0]["event_id"] == eid
@@ -212,17 +266,17 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
     work_dir.mkdir(parents=True)
     game_dir.mkdir(parents=True)
 
-    # Mock loopback server handling both company inspect/recall/events and local inspect/recall
+    # Mock local inspect/recall/events
     calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
     class _MockGluoMem(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path == "/v1/inspect/scopes":
+            if self.path == "/v1/auth/status":
                 calls.append(("GET", self.path, None))
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b'{"scopes":[{"tenant_id":"egzakta","principal_id":"mikhail","namespace":"my_work"}]}')
+                self.wfile.write(b'{"spaces":["personal"]}')
                 return
             self.send_response(404)
             self.end_headers()
@@ -240,13 +294,17 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
                         {
                             "frame": {"id": "f-1", "content": "KVARK runs Purpose.MEMORY on GPU 5."},
                             "final": 0.91,
-                            "origin_space": "egzakta:my_work",
+                            "origin_space": "local:personal",
                         }
                     ]
                 }
                 self.wfile.write(json.dumps(resp).encode("utf-8"))
             else:
-                self.wfile.write(json.dumps({"event_id": body.get("event_id", "ev-1"), "status": "ok"}).encode("utf-8"))
+                self.wfile.write(json.dumps({
+                    "dedup_key": body["event_id"] + ":1", "status": "queued",
+                    "job_type": "ingest_event",
+                    "scope": {"tenant_id": "local", "principal_id": "owner", "namespace": "personal"},
+                }).encode("utf-8"))
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -258,7 +316,8 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
 
     try:
         base = f"http://127.0.0.1:{port}"
-        monkeypatch.setenv("GLUOMEM_COMPANY_URL", base)
+        monkeypatch.setenv("GLUOMEM_LOCAL_KEY", "fixture")
+        monkeypatch.setenv("GLUOMEM_PROMPT_RECALL", "1")
         monkeypatch.setenv("GLUOMEM_LOCAL_URL", base)
 
         # Test all host output formats in-process
@@ -272,13 +331,15 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
             )
             assert out_recall["continue"] is True
 
+        monkeypatch.setenv("GLUOMEM_LOCAL_URL", "http://127.0.0.1:1")
         # Fail-open check on unreachable server
         out_down = run_hook(
             "prompt-recall",
             "claude-code",
             {"cwd": str(game_dir), "prompt": "Which camera rig does BlazeRunner use?"},
         )
-        assert out_down["continue"] is True
+        assert out_down == {"continue": True}
+        monkeypatch.setenv("GLUOMEM_LOCAL_URL", base)
 
         # Full stdio JSON-RPC 2.0 subprocess test against gluomem_mcp_bridge.py
         requests_jsonl = "\n".join(
@@ -287,7 +348,7 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
                 json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
                 json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
                 json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "memory_status", "arguments": {"cwd": str(work_dir)}}}),
-                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "memory_recall", "arguments": {"query": "Purpose.MEMORY", "target": "both", "cwd": str(work_dir)}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "memory_recall", "arguments": {"query": "Purpose.MEMORY", "target": "auto", "cwd": str(work_dir)}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "memory_remember", "arguments": {"content": "Remember OpenRouter sk-or-v1-abcd1234abcd1234abcd1234 test.", "target": "local", "cwd": str(game_dir)}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 6, "method": "unknown/method", "params": {}}),
             ]
@@ -305,13 +366,18 @@ def test_hook_cli_hosts_latency_and_mcp_stdio_roundtrip(tmp_path: Path, monkeypa
         assert by_id[1]["result"]["serverInfo"]["name"] == "gluomem-bridge"
         assert {t["name"] for t in by_id[2]["result"]["tools"]} == {"memory_recall", "memory_remember", "memory_status"}
         status_payload = json.loads(by_id[3]["result"]["content"][0]["text"])
-        assert status_payload["active_route"]["target"] == "company"
-        assert status_payload["servers"]["company"]["reachable"] is True
+        assert status_payload["active_route"]["target"] == "local"
+        assert status_payload["servers"] == {"local": {"reachable": True, "scopes": 1}}
         recall_payload = json.loads(by_id[4]["result"]["content"][0]["text"])
         assert len(recall_payload["hits"]) >= 1
         rem_payload = json.loads(by_id[5]["result"]["content"][0]["text"])
         assert rem_payload["target"] == "local"
         assert "openrouter_key" in rem_payload["redacted_kinds"]
+        assert rem_payload["queued_for_review"] is True
+        event = calls[-1][2]
+        assert event["source_type"] == "tool_output"
+        assert event["require_review"] and event["async_mode"]
+        assert "sk-or-v1" not in event["content"]
         assert by_id[6]["error"]["code"] == -32601
 
         # In-process call_tool parity check + subprocess hook p95 latency check (< 300ms)

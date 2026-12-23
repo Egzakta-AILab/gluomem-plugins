@@ -1,6 +1,6 @@
 ---
 name: remember
-description: Explicitly save a decision, preference, or convention to GluoMem
+description: Propose a decision, preference, or convention to GluoMem
 disable-model-invocation: true
 ---
-Call `memory_remember` with the user's statement using the active route (`company` for Egzakta repos, `local` for non-work unless specified). Confirm what was stored and which space received it.
+Call `memory_remember` for the requested local fact. Explain that queue admission still requires owner review. Omit secrets. Never publish to another audience.
